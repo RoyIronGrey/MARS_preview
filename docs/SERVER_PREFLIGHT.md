@@ -1,6 +1,6 @@
 # A100 服务器检查与分阶段安装
 
-依据：用户在服务器执行 `check_server.py --cuda-probe` 后提供的报告。记录日期：2026-12-12。当前已通过阶段 1；下一步执行阶段 2。
+依据：用户在服务器执行 `check_server.py --cuda-probe` 后提供的报告。记录日期：2026-12-12。当前已通过阶段 1；阶段 2 的依赖求解已成功，下载中断，使用下方重试命令继续。
 
 ## 已通过
 
@@ -100,11 +100,28 @@ conda activate mars-a100
 df -h . "$CONDA_PREFIX"
 mkdir -p outputs
 conda info --json > outputs/conda-before-toolchain.json
-CONDA_OVERRIDE_CUDA=12.8 conda env update -n mars-a100 \
+CONDA_OVERRIDE_CUDA=12.8 \
+CONDA_FETCH_THREADS=1 \
+CONDA_REMOTE_CONNECT_TIMEOUT_SECS=60 \
+CONDA_REMOTE_READ_TIMEOUT_SECS=300 \
+CONDA_REMOTE_MAX_RETRIES=8 \
+conda env update -n mars-a100 \
   -f experiments/configs/a100-toolchain.yml
 ```
 
 `conda info --json` 中的 `pkgs_dirs` 是 Conda 缓存位置；如果不在上述磁盘，可对对应目录另行 `df -h`。不要加入 `--prune`，也不要运行上游另建 `mars` 的一键脚本。如果求解或下载失败，保留错误，先不执行后面的检查。
+
+### 本次下载中断与重试
+
+服务器日志显示 `Solving environment: done`，随后 `libnvjitlink-12.8.93-h5888daf_1.conda` 下载不完整：Content-Length 为 30,128,577 字节，实际收到 11,026,432 字节，报 `Downloaded bytes did not match Content-Length`；日志最后还有 `CondaSignalInterrupt: Signal interrupt SIGINT`。当前日志没有进入 `Preparing/Verifying/Executing transaction`，不能认定工具链已经安装完成。
+
+上方命令已针对这个情况改为单线程下载，连接超时 60 秒、读取超时 300 秒、HTTP 连接最多重试 8 次。环境变量只作用于这一条 Conda 命令，不写入 `.condarc`。参数说明见 [Conda 官方配置文档](https://docs.conda.io/projects/conda/en/stable/configuration.html)。连接重试不能保证所有传输中断都被自动恢复；结果仍以命令输出为准。
+
+直接在原环境重跑这条更新命令，先让 Conda 检查和复用缓存中的完整包。保留缓存，不重建环境，也不清理整个 `pkgs/`；本次不手工删除下载文件。等待命令完成并返回 shell 提示符后，再执行其他命令。正常情况下需看到 `Executing transaction: done` 且命令成功退出，才进入下方工具链检查。
+
+若再次失败，请提供最后一个错误的完整内容和包 URL。如果仍是同一个 libnvjitlink 包，再针对这个具体文件处理缓存或准备校验后的单包下载；不通过跳过长度或校验检查来安装残缺文件。
+
+### 工具链检查（仅在安装成功后执行）
 
 只有安装成功后，重新激活以运行新编译器的激活钩子，再核对工具链：
 

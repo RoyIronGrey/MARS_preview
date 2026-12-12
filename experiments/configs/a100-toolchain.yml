@@ -1,5 +1,5 @@
 # Stage 2: add user-space build tools to the existing mars-a100 environment.
-# CONDA_OVERRIDE_CUDA=12.8 conda env update -n mars-a100 -f experiments/configs/a100-toolchain.yml
+# See docs/SERVER_PREFLIGHT.md for the update command and network retry settings.
 # Use the override only after the documented cu128 computation has passed.
 # No pip section: retain the already validated PyTorch wheels.
 name: mars-a100
