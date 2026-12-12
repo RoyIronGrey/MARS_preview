@@ -117,6 +117,37 @@ ps -u "$(id -u)" -o pid,ppid,stat,etime,time,pcpu,args --forest \
 - `git clone`、`remote-https` 等进程属于源码获取；只看到 Ninja 不够，需要结合它的子进程和路径。CUTLASS 归档改用 CMake HTTP 下载后，也可能只有 CMake 进程，此时查看下载日志与 `.deps/cutlass-*` 的大小变化。
 - `error:`、`FAILED:`、`ninja: build stopped` 或脚本的 `Stage ... failed` 需要保留完整错误定位。编译工作主要由 CPU 执行，GPU 低利用率不能说明编译故障。
 
+### CUTLASS 归档下载没有输出：查看文件大小或离线传输
+
+最新服务器日志已经使用 `ec97042`，停在 `Performing download step` 与 `Using src='https://codeload.github.com/NVIDIA/cutlass/tar.gz/refs/tags/v4.0.0'`。这是归档下载阶段，尚未进入 CUDA 内核编译；没有错误返回时，单凭等待十分钟仍无法区分慢速传输和连接停滞。
+
+在第二个终端、MARS 根目录查看同一个目标文件，隔 15 秒比较字节数：
+
+```bash
+cutlass_archive='vllm-continuum/.deps/cutlass-subbuild/cutlass-populate-prefix/src/cutlass-v4.0.0.tar.gz'
+stat -c '%s bytes | %y' "$cutlass_archive"
+sleep 15
+stat -c '%s bytes | %y' "$cutlass_archive"
+```
+
+完整文件应为 32,943,574 字节。数值增加表示在接收数据；缺失、零字节或长时间不变表示没有观察到写入进展，应检查下载连接。即使大小一致，仍须通过 SHA-256 后才能使用。
+
+本机已验证的归档保存在 `D:\Codex_workspace\Agent_Scheduling\MARS\outputs\vendor\cutlass-v4.0.0.tar.gz`，未提交 Git。若服务器直连下载仍无进展，可停止原任务并等待退出，再通过已有 SSH/SFTP 连接将此文件上传到服务器 MARS 根目录下的 `outputs/vendor/`。目录不存在时先创建；保留原 Conda 环境、代码和构建缓存。
+
+上传后，在服务器 MARS 根目录执行以下命令。校验、解压与构建使用 `&&` 相连，前一步失败就不会继续：
+
+```bash
+conda activate mars-a100
+printf '%s\n' '44a121c5878827875856c175ebe82e955062e37cd61fcdf31ebe2e8874f2fc5c  outputs/vendor/cutlass-v4.0.0.tar.gz' | sha256sum -c - &&
+mkdir -p outputs/vendor/cutlass-v4.0.0 &&
+tar -xzf outputs/vendor/cutlass-v4.0.0.tar.gz \
+  -C outputs/vendor/cutlass-v4.0.0 --strip-components=1 &&
+VLLM_CUTLASS_SRC_DIR="$PWD/outputs/vendor/cutlass-v4.0.0" \
+  bash experiments/scripts/build_a100_vllm.sh --build-only
+```
+
+成功校验会输出 `outputs/vendor/cutlass-v4.0.0.tar.gz: OK`；配置时会显示 `The VLLM_CUTLASS_SRC_DIR is set, using ...`，使用已上传的 CUTLASS 内容。当前 `ec97042` 及更早的上游逻辑已经支持这一覆盖，无需为该操作再次同步代码。此方案仅绕过 CUTLASS 下载，后续 FlashMLA/FlashAttention 等源码获取仍需按新日志检查；尚未在服务器验证整套源码构建。
+
 如果失败，按终端最后显示的阶段提供对应信息：
 
 ```bash
