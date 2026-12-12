@@ -49,33 +49,37 @@ python experiments/scripts/check_server.py --cuda-probe
 
 ### 已遇到：Conda 完成，Pip 找不到 torch
 
-服务器提供的新日志显示：源码已更新至 `e83702c`，Conda 的 `Executing transaction: done` 已完成，但 Pip 报 `No matching distribution found for torch==2.8.0 (from versions: none)`。因此 `mars-a100` 环境已创建，PyTorch 安装未完成；这一步尚未验证新环境的 CUDA，也不能据此诊断驱动失败。
+首次安装（源码 `e83702c`）已完成 Conda 事务，但 Pip 报 `No matching distribution found for torch==2.8.0 (from versions: none)`。环境已创建，PyTorch 尚未装好，不要重复创建或删除环境。
 
-[PyTorch 官方 wheel 索引](https://download.pytorch.org/whl/cu128/torch/) 包含 `torch-2.8.0+cu128-cp312-cp312-manylinux_2_28_x86_64.whl`。当前日志没有解释 Pip 为什么未选择它，需要先检查实际解释器和 Pip 访问索引的结果。原配置只指定 Python 版本，现补上 CPython 构建约束；这是一项预防性修正，尚不能认定解释器实现就是本次失败原因。更新 YAML 不会自动修改已经创建的环境。
+源码更新至 `73dc40a` 后的服务器诊断进一步确认：
 
-不要重复 `conda env create` 或删除环境。在服务器的 MARS 根目录，更新文档后执行环境检查；包索引查询不下载 wheel、不安装包：
+- 实际解释器为 `/home/yunzhen/anaconda3/envs/mars-a100/bin/python`，CPython 3.12.16、x86_64，glibc 2.35；Pip 26.3.1。这些条件对应官方 CPython 3.12 / manylinux_2_28_x86_64 wheel，先前担心的解释器实现不匹配并未出现。
+- `/whl/cu128/torch/` 先读超时，重试收到 HTTP 200 后仍未能在 30 秒读超时限制内完成读取；Pip 随后跳过该索引。因此，当前阻塞点是索引访问超时，并非已经验证了 torch 版本或驱动不兼容。
+- `/whl/cu128/pip/` 的 403 属于 Pip 自身版本检查；它不是 torch 下载地址，使用 `--disable-pip-version-check` 取消这次无关查询。
+
+[PyTorch 官方索引](https://download.pytorch.org/whl/cu128/torch/) 提供目标 wheel。先沿用官方源，在现有环境续装：提高 socket 读超时至 180 秒，允许连接和未完成下载各重试 5 次，保留 Pip 缓存，并将详细日志写入已被 Git 忽略的 `outputs/`。这些选项只作用于本次命令，不修改全局 Pip 配置或系统软件。
 
 ```bash
 git pull --ff-only
 conda activate mars-a100
 mkdir -p outputs
-python -c "import sys, platform, sysconfig; print('Python:', sys.version); print('Executable:', sys.executable); print('Implementation:', platform.python_implementation()); print('Machine:', platform.machine()); print('SOABI:', sysconfig.get_config_var('SOABI')); print('Libc:', platform.libc_ver())"
-python -m pip --version
-python -m pip index versions torch --index-url https://download.pytorch.org/whl/cu128 --no-cache-dir --timeout 30 --retries 1 -vv > outputs/torch-index.log 2>&1
-tail -n 80 outputs/torch-index.log
+python -m pip install \
+  torch==2.8.0 torchvision==0.23.0 torchaudio==2.8.0 \
+  --index-url https://download.pytorch.org/whl/cu128 \
+  --timeout 180 --retries 5 --resume-retries 5 \
+  --disable-pip-version-check --log outputs/torch-install.log
 ```
 
-检查目标是环境路径下的 CPython 3.12、x86_64，以及 Pip 能列出 `2.8.0+cu128`。如未满足，保留 `outputs/torch-index.log` 和前面两条 Python 命令的输出，用于区分解释器/ABI、网络/证书、索引响应或 Pip 选项问题。
-
-只有解释器符合且索引能列出目标版本时，才在这个已激活的环境继续安装，然后执行 CUDA 检查：
+只有上一条安装成功后，再运行：
 
 ```bash
-python -m pip install torch==2.8.0 torchvision==0.23.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128 --no-cache-dir
-# 上一条安装成功后再运行：
+python -c "import torch; print('Torch:', torch.__version__); print('CUDA:', torch.version.cuda)"
 python experiments/scripts/check_server.py --cuda-probe
 ```
 
-不要通过更换为任意 torch 版本或安装 CPU wheel 绕过错误，后续 MARS 扩展需要匹配仓库固定的 torch/CUDA 栈。
+预期 Torch 为 `2.8.0+cu128`、CUDA 为 `12.8`、`compute_ok` 为 true；实际结果仍待服务器验证。如果仍失败，提供 `tail -n 80 outputs/torch-install.log` 的输出；Pip 的 `--log` 会追加日志，保留本次运行末尾的错误。更长超时不能保证链路可用，持续失败时再针对实际失败域名准备下载或离线安装方案，不反复重建环境。
+
+选项语义见 [Pip 官方文档](https://pip.pypa.io/en/stable/cli/pip/#general-options)。后续 MARS 扩展仍需匹配仓库固定的 torch/CUDA 栈。
 
 ## 后续阶段
 
