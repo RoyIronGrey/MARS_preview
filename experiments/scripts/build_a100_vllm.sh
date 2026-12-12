@@ -34,6 +34,10 @@ export CUDAHOSTCXX="$CXX"
 export MAX_JOBS=4 NVCC_THREADS=1 TORCH_CUDA_ARCH_LIST=8.0
 export VLLM_TARGET_DEVICE=cuda VLLM_USE_PRECOMPILED=0
 unset VLLM_PRECOMPILED_WHEEL_LOCATION
+# Bound HTTP Git transfers that stop delivering data; inherited by CMake fetches.
+# Preserve caller overrides and leave Git's persistent configuration unchanged.
+export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1}"
+export GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-180}"
 
 python - <<'PY'
 import importlib.metadata as metadata

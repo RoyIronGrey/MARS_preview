@@ -88,13 +88,15 @@ class BuildScriptTests(unittest.TestCase):
             env.update(TEST_SCRIPT=script.as_posix(), TEST_TRACE=trace.as_posix(),
                        TEST_FAIL=fail, CONDA_DEFAULT_ENV=environment,
                        CONDA_PREFIX=(root / 'envs/mars-a100').as_posix(), TEST_MODE=mode)
+            env.pop('GIT_HTTP_LOW_SPEED_LIMIT', None)
+            env.pop('GIT_HTTP_LOW_SPEED_TIME', None)
             harness = r'''
 uname() { case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac; }
 git() { echo mock-commit; }
 df() { echo mock-disk; }
 python() {
   if [[ "$1" == - ]]; then cat >/dev/null; return 0; fi
-  printf 'jobs=%s args=%s\n' "$MAX_JOBS" "$*" >> "$TEST_TRACE"
+  printf 'jobs=%s git_limit=%s git_time=%s args=%s\n' "$MAX_JOBS" "$GIT_HTTP_LOW_SPEED_LIMIT" "$GIT_HTTP_LOW_SPEED_TIME" "$*" >> "$TEST_TRACE"
   if [[ "$TEST_FAIL" == deps && "$*" == *requirements/build.txt* ]]; then return 17; fi
   if [[ "$TEST_FAIL" == build && "$*" == *' -e '* ]]; then return 19; fi
   return 0
@@ -126,6 +128,7 @@ source "$TEST_SCRIPT" "$TEST_MODE"
         self.assertEqual(result.returncode, 19, result.stderr)
         self.assertIn('--no-build-isolation --no-deps', trace)
         self.assertIn('jobs=4 ', trace)
+        self.assertIn('git_limit=1 git_time=180 ', trace)
         self.assertNotIn('--runtime', trace)
 
 

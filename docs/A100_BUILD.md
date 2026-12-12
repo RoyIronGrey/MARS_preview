@@ -38,6 +38,35 @@ bash experiments/scripts/build_a100_vllm.sh
 - `pip-freeze.txt`：源码安装后导出的包版本。
 - `runtime.json`：最近一次完整环境报告，重点查看其中的 `runtime` 字段。
 
+### 停在 Enabling cumem allocator extension 很久
+
+服务器日志已确认 Python 依赖安装完成、`pip check` 通过，CMake 已识别 G++ 12.4.0、CUDA 12.8.93、Torch 及架构 8.0。最后输出为 `Enabling cumem allocator extension.`，尚未看到完成配置或 Ninja 的内核编译进度。紧接这段配置后，源码会通过 `FetchContent_MakeAvailable(cutlass)` 获取 GitHub 上的 CUTLASS v4.0.0，因此当前最可能是依赖获取等待；仅凭静态日志还不能确认进程实际停在哪里。
+
+CMake 3.31 在当前项目策略下默认开启 `FETCHCONTENT_QUIET`，下载输出可能一直隐藏到操作失败。现在已关闭这个静默选项，并增加 CUTLASS 获取前后的状态信息。构建脚本也为子进程 Git 设置默认低速中止条件：HTTP 传输速度低于 1 字节/秒持续 180 秒时中止；保留调用者已设的覆盖值，不写 Git 持久配置。这是单次传输的低速条件，并不是整个构建或重试的总时间限制。
+
+先新开一个 SSH 终端，进入同一 MARS 目录，只读检查原任务，不启动第二份构建：
+
+```bash
+ps -u "$(id -u)" -o pid,ppid,stat,etime,time,pcpu,args --forest \
+  | grep -E '[b]uild_a100_vllm|[p]ip.*vllm|[c]make|[n]inja|[n]vcc|[c]c1plus|[g]it'
+du -sh vllm-continuum/.deps/cutlass-* 2>/dev/null
+tail -n 20 outputs/a100-build/build.log
+```
+
+如果 git clone/fetch/remote-https 位于这份构建的进程树中，则支持依赖下载的判断；间隔一段时间比较目录大小和进程 CPU 时间。持续增长或 index-pack 的 CPU 时间在增加，说明仍有工作进展；nvcc/cc1plus 正在活动则说明已进入编译。单次 CPU 较低不能判定死锁。日志里的 libnvrtc shorthash 与 kineto 警告后仍有后续配置输出，当前证据没有显示它们导致停止。
+
+若确认该构建的下载长期没有进展，可在原构建终端按 Ctrl+C 停止本次任务，等原进程退出后再执行以下命令。不要同时运行两份构建或在原构建仍运行时更新源码：
+
+```bash
+git pull --ff-only
+conda activate mars-a100
+bash experiments/scripts/build_a100_vllm.sh --build-only
+```
+
+本轮 Python 依赖已安装成功，因此使用 `--build-only` 复用。保留 `.deps/` 和构建缓存；若 Git 报错，提供最新错误和对应 URL 后再针对性处理。
+
+依据：[CMake FetchContent 日志选项](https://cmake.org/cmake/help/v3.31/module/FetchContent.html#variable:FETCHCONTENT_QUIET)、[Git 低速传输选项](https://git-scm.com/docs/git-config#Documentation/git-config.txt-httplowSpeedLimit)。
+
 如果失败，按终端最后显示的阶段提供对应信息：
 
 ```bash
