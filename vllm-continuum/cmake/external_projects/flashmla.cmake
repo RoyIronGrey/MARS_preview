@@ -1,3 +1,13 @@
+# Check the same kernel eligibility as below before fetching any sources.
+# On Ampere (e.g. A100/sm80), setup.py still expects the empty optional target,
+# but neither FlashMLA nor its CUTLASS submodule is needed.
+cuda_archs_loose_intersection(FLASH_MLA_ARCHS "9.0a" "${CUDA_ARCHS}")
+if(NOT CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER 12.3 OR NOT FLASH_MLA_ARCHS)
+  message(STATUS "Skipping FlashMLA source download: no compatible sm90a target or CUDA compiler (archs: ${CUDA_ARCHS})")
+  add_custom_target(_flashmla_C)
+  return()
+endif()
+
 include(FetchContent)
 
 # If FLASH_MLA_SRC_DIR is set, flash-mla is installed from that directory 
@@ -33,7 +43,6 @@ message(STATUS "FlashMLA is available at ${flashmla_SOURCE_DIR}")
 # The FlashMLA kernels only work on hopper and require CUDA 12.3 or later.
 # Only build FlashMLA kernels if we are building for something compatible with 
 # sm90a
-cuda_archs_loose_intersection(FLASH_MLA_ARCHS "9.0a" "${CUDA_ARCHS}")
 if(${CMAKE_CUDA_COMPILER_VERSION} VERSION_GREATER 12.3 AND FLASH_MLA_ARCHS)
     set(FlashMLA_SOURCES
         ${flashmla_SOURCE_DIR}/csrc/flash_api.cpp

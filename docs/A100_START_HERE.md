@@ -12,7 +12,7 @@
 - 已迁移到：`D:\Codex_workspace\Agent_Scheduling\MARS`；旧目录保留。
 - 用户已确认：Ubuntu 22.04.5 LTS、单张 A100 80 GB、约 629 GB 主存。
 - GitHub Fork：`https://github.com/RoyIronGrey/MARS_preview.git`；准备分支已上传，服务器已克隆。旧环境与 `mars-a100`（Torch 2.8.0+cu128）的 CUDA 小计算均已通过，尚未编译或验证 MARS。
-- 最新环境诊断见 [SERVER_PREFLIGHT.md](SERVER_PREFLIGHT.md)。工具链与 CUDA 小计算已实测通过，当前执行 [A100_BUILD.md](A100_BUILD.md) 的阶段 3 源码构建，不执行下方原一键编译流程。
+- 最新环境诊断见 [SERVER_PREFLIGHT.md](SERVER_PREFLIGHT.md)。工具链与 CUDA 小计算已实测通过，当前按 [A100_BUILD.md](A100_BUILD.md) 的 FlashMLA 恢复步骤继续阶段 3，保留已生效的本地 CUTLASS 路径，不执行下方原一键编译流程。
 
 ## 公用服务器的 NVML 错误
 

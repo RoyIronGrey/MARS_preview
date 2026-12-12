@@ -1,6 +1,6 @@
 # A100：编译 MARS 修改版 vLLM
 
-记录日期：2026-12-12。服务器已通过独立环境和工具链检查，现在进入源码构建。
+记录日期：2026-12-13。服务器已通过独立环境和工具链检查；本地 CUTLASS 已生效，本轮定位并修复 A100 的 FlashMLA 无用下载。
 
 ## 已验证的基础环境
 
@@ -117,6 +117,29 @@ ps -u "$(id -u)" -o pid,ppid,stat,etime,time,pcpu,args --forest \
 - `git clone`、`remote-https` 等进程属于源码获取；只看到 Ninja 不够，需要结合它的子进程和路径。CUTLASS 归档改用 CMake HTTP 下载后，也可能只有 CMake 进程，此时查看下载日志与 `.deps/cutlass-*` 的大小变化。
 - `error:`、`FAILED:`、`ninja: build stopped` 或脚本的 `Stage ... failed` 需要保留完整错误定位。编译工作主要由 CPU 执行，GPU 低利用率不能说明编译故障。
 
+### FlashMLA 的 CUTLASS 子模块下载失败
+
+2026-12-13 收到的服务器日志已确认：`VLLM_CUTLASS_SRC_DIR` 指向已上传并解压的本地源码，`CUTLASS sources ready` 通过，Marlin 等源码生成也成功。后续进入 FlashMLA 获取，主仓库重试后取得，但其 `csrc/cutlass` 子模块因 SSL EOF/early EOF 下载失败，CMake 随之中止配置。该次错误发生于依赖获取，尚无 CUDA 内核编译失败的证据。
+
+本仓库固定的 [FlashMLA 提交](https://github.com/vllm-project/FlashMLA/tree/a757314c04eedd166e329e846c820eb1bdd702de) 只支持 Hopper GPU。原 CMake 已有 sm90a/CUDA 条件：A100/8.0 最终只创建空的可选 `_flashmla_C` 目标，但仍会先下载仓库和子模块。现在将完全相同的资格判断提前到下载之前，不符合时保留空目标并返回主 CMake；Hopper 和混合架构的原路径继续保留。这个修改不移除 A100 原本支持的注意力内核。
+
+确认旧构建已退出后，在服务器 MARS 根目录执行。下载判断标记保证同步到本次修正，再保留本地 CUTLASS 路径继续：
+
+```bash
+conda activate mars-a100
+if git -c http.version=HTTP/1.1 pull --ff-only &&
+   grep -Fq 'Skipping FlashMLA source download' vllm-continuum/cmake/external_projects/flashmla.cmake; then
+  VLLM_CUTLASS_SRC_DIR="$PWD/outputs/vendor/cutlass-v4.0.0" \
+    bash experiments/scripts/build_a100_vllm.sh --build-only
+else
+  echo 'Code sync failed or FlashMLA fix is absent; build was not started.'
+fi
+```
+
+A100 预期显示 `Skipping FlashMLA source download`。保留已有环境、CUTLASS 和失败的 `.deps/flashmla-*` 缓存即可，本次无需手工清理缓存。后续 FlashAttention 仍按上游指定提交获取；该步骤若有新错误，需依据新日志继续处理。
+
+本机使用 CMake 3.31.10 的真实脚本执行测试、模拟下载与扩展构建回调，验证 A100、Hopper、混合架构、低版本 CUDA、本地 FlashMLA 源码覆盖等 5 个分支；加上原有 9 项测试共 14 项通过。测试不访问 GPU、不构建 CUDA 内核，实际 A100 源码编译仍待服务器验证。
+
 ### CUTLASS 归档下载没有输出：查看文件大小或离线传输
 
 最新服务器日志已经使用 `ec97042`，停在 `Performing download step` 与 `Using src='https://codeload.github.com/NVIDIA/cutlass/tar.gz/refs/tags/v4.0.0'`。这是归档下载阶段，尚未进入 CUDA 内核编译；没有错误返回时，单凭等待十分钟仍无法区分慢速传输和连接停滞。
@@ -170,6 +193,6 @@ bash experiments/scripts/build_a100_vllm.sh --deps-only
 bash experiments/scripts/build_a100_vllm.sh --build-only
 ```
 
-本机 Windows 上已完成 Bash 语法与 9 项模拟/报告测试：错误环境不会安装、依赖失败不会继续编译、构建失败不会继续运行检查、进程异常退出或缺少扩展/平台/源码路径不被报告为通过。未在本机安装这些依赖或执行 CUDA 编译；实际构建和模型运行均待服务器验证。
+本机 Windows 上已完成 Bash 语法、9 项模拟/报告测试和 5 项 CMake 分支测试：错误环境不会安装、依赖失败不会继续编译、构建失败不会继续运行检查、进程异常退出或缺少扩展/平台/源码路径不被报告为通过，A100 不获取其不支持的 FlashMLA 内核依赖。未在本机安装推理依赖或执行 CUDA 编译；实际构建和模型运行均待服务器验证。
 
 参考：[vLLM 对已有 PyTorch 的源码构建说明](https://docs.vllm.ai/en/v0.10.1/getting_started/installation/gpu.html#use-an-existing-pytorch-installation)、[Pip install 选项](https://pip.pypa.io/en/stable/cli/pip_install/)、[Git HTTP 协议选择](https://git-scm.com/docs/git-config#Documentation/git-config.txt-httpversion)。此处依赖版本以本仓库文件为准。
