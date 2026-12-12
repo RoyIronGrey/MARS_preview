@@ -7,12 +7,12 @@
 - 官方来源：https://github.com/Afterglow231/MARS_preview
 - 本次克隆的上游提交：`d2e34d007ad2013b4a2513efdb9b2f9b606369f6`。
 - 本地准备分支：`setup/a100-baseline`。
-- 这里只增加环境检查与说明；MARS 调度算法和上游安装脚本未修改。
+- 这里增加环境检查、分阶段配置和独立构建脚本；MARS 调度算法和上游安装脚本未修改。
 - 当前电脑是 Windows，尚未访问服务器，也未完成 A100 编译或 GPU 实验。
 - 已迁移到：`D:\Codex_workspace\Agent_Scheduling\MARS`；旧目录保留。
 - 用户已确认：Ubuntu 22.04.5 LTS、单张 A100 80 GB、约 629 GB 主存。
 - GitHub Fork：`https://github.com/RoyIronGrey/MARS_preview.git`；准备分支已上传，服务器已克隆。旧环境与 `mars-a100`（Torch 2.8.0+cu128）的 CUDA 小计算均已通过，尚未编译或验证 MARS。
-- 最新环境诊断与分阶段命令见 [SERVER_PREFLIGHT.md](SERVER_PREFLIGHT.md)。当前执行阶段 2：向已有 `mars-a100` 添加编译工具链，不执行下方原一键编译流程。
+- 最新环境诊断见 [SERVER_PREFLIGHT.md](SERVER_PREFLIGHT.md)。工具链与 CUDA 小计算已实测通过，当前执行 [A100_BUILD.md](A100_BUILD.md) 的阶段 3 源码构建，不执行下方原一键编译流程。
 
 ## 公用服务器的 NVML 错误
 
@@ -95,7 +95,7 @@ git rev-parse HEAD
 
 ## 3. 安装路线：先验证独立运行环境
 
-最新服务器报告确认独立 `mars-a100` 环境的 Torch 2.8.0+cu128 / CUDA 12.8 小计算成功，阶段 1 完成。系统 nvcc 仍为 11.5，接下来使用 [SERVER_PREFLIGHT.md 的阶段 2](SERVER_PREFLIGHT.md#阶段-2现有环境内的编译工具链) 添加环境内的 CUDA 12.8.1 和 GCC/G++ 12，并检查实际路径。保留已有环境，工具链检查完成后再构建 MARS。
+最新服务器报告确认 `mars-a100` 的 Torch 2.8.0+cu128 小计算成功，环境内 nvcc 12.8.93 / G++ 12.4.0 / CMake 3.31.8、头文件和库路径均通过检查。现在按 [A100_BUILD.md](A100_BUILD.md) 构建修改版 vLLM。保留已有环境和系统工具链。
 
 ### 原一键安装流程，仅保留参考
 

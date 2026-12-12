@@ -1,6 +1,6 @@
 # A100 服务器检查与分阶段安装
 
-依据：用户在服务器执行 `check_server.py --cuda-probe` 后提供的报告。记录日期：2026-12-12。当前已通过阶段 1；阶段 2 的依赖求解已成功，下载中断，使用下方重试命令继续。
+依据：用户在服务器执行 `check_server.py --cuda-probe` 后提供的报告。记录日期：2026-12-12。阶段 1 和阶段 2 均已通过；当前进入 [阶段 3：源码构建](A100_BUILD.md)。
 
 ## 已通过
 
@@ -12,6 +12,7 @@
 - 16×16 CUDA 矩阵乘法输出 4096.0，`compute_ok` 为 true。
 - Git LFS 可用，测试工作负载 35,414,232 字节，已取得实际内容，并非 LFS 指针。
 - 新报告源码为 `0c7358c03fd5ea8d45d8ec93ff831282e28a04da`。独立的 `mars-a100` 环境中，CPython 3.12.16、PyTorch 2.8.0+cu128、CUDA runtime 12.8 已通过相同矩阵计算，输出 4096.0，子进程返回 0；识别到 A100 80GB PCIe，计算能力 8.0。
+- 工具链重试安装后已收到实测：nvcc 位于 `mars-a100/bin/`，版本 12.8.93；G++ 12.4.0，CMake 3.31.8；环境内 CUDA 头文件、libcudart 和 CUDA_HOME 均正确，安装后的 CUDA 小计算再次通过。
 
 以上证明新旧两个 PyTorch 环境的小计算均成功；尚未编译或验证 MARS，也尚未加载模型。
 
@@ -19,7 +20,7 @@
 
 - NVML 用户库为 580.196，已加载 NVIDIA 内核模块为 580.178.04；nvidia-smi 返回版本不匹配错误。
 - 保持公用服务器的驱动、内核模块和系统 CUDA 不变；保持原 GNN 环境不变。
-- 新环境报告时 PATH 中的 nvcc 仍是系统 11.5.119。`torch.version.cuda` 为 12.8 并不意味着已安装 12.8 编译器；阶段 2 将补充环境内的工具链。
+- 系统原 nvcc 为 11.5.119；阶段 2 已添加环境内的 12.8.93 编译器。后续构建显式设置 CUDA_HOME 和编译器路径，避免引用系统 11.5。
 - 最新报告所在文件系统约剩余 184.20 GiB；这不是所有磁盘或 Conda 缓存目录的容量。工具链安装前查看环境和缓存所在磁盘，暂不下载大模型。
 - NVML 故障使 GPU 其他进程占用不可见；需按服务器已有的共享/预约方式确认使用时段。
 
@@ -142,13 +143,13 @@ python -c "import torch; from torch.utils.cpp_extension import CUDA_HOME; print(
 python experiments/scripts/check_server.py --cuda-probe
 ```
 
-成功判据：nvcc 路径位于 `mars-a100` 内且版本为 12.8，G++ 为 12.x，目标头文件和 libcudart 存在，CMake 为 3.x，Torch 仍为 2.8.0+cu128，`CUDA_HOME` 指向该环境，CUDA 小计算继续成功。上述路径符合本仓库对 conda-forge CUDA 的处理，但尚未在服务器核对；如布局不同，请保留实际输出再调整构建配置。export 只影响当前终端，后续构建时需要再次设置。
+成功判据：nvcc 路径位于 `mars-a100` 内且版本为 12.8，G++ 为 12.x，目标头文件和 libcudart 存在，CMake 为 3.x，Torch 仍为 2.8.0+cu128，`CUDA_HOME` 指向该环境，CUDA 小计算继续成功。服务器已提供满足这些条件的输出。export 只影响当前终端，后续构建脚本会再次设置。
 
 本机仅检查配置与命令，无法在 Windows 上验证服务器的 Conda 求解或 CUDA 编译。
 
 ## 后续阶段
 
-1. 工具链检查成功后，在同一环境安装仓库固定的 Python 构建与 CUDA 依赖，保留 torch 2.8.0+cu128；源码编译 MARS 修改版 vLLM。共享服务器初次构建限制 `MAX_JOBS=4`、`NVCC_THREADS=1`、`TORCH_CUDA_ARCH_LIST=8.0`，具体命令在编译器路径核对后提供。
+1. 按 [A100_BUILD.md](A100_BUILD.md) 运行 `bash experiments/scripts/build_a100_vllm.sh`。在同一环境安装仓库的 Python 构建与 CUDA 依赖，保留 torch 2.8.0+cu128，再编译 MARS 修改版 vLLM；编译并行数固定为 4，目标架构为 8.0。
 2. 导入检查和 CUDA 平台发现检查。源码发现 NVML 失败时的平台识别风险需在实际环境中定位；必要时再做最小、可测试的源码适配。
 3. 验证成功后选择模型和短上下文，先单请求，再比较 FCFS 与 MARS。
 

@@ -79,6 +79,22 @@ for version in (2, 3):
         data["fa%d" % version] = {"import_ok": True, "file": module.__file__}
     except Exception as error:
         data["fa%d" % version] = {"import_ok": False, "error": str(error)}
+data["core_extensions"] = {}
+for name in ("vllm._C", "vllm._moe_C", "vllm.cumem_allocator"):
+    try:
+        module = importlib.import_module(name)
+        data["core_extensions"][name] = {"import_ok": True, "file": module.__file__}
+    except Exception as error:
+        data["core_extensions"][name] = {"import_ok": False, "error": str(error)}
+try:
+    from vllm.platforms import current_platform
+    data["platform"] = {
+        "class": type(current_platform).__name__,
+        "device_type": current_platform.device_type,
+        "is_cuda": current_platform.is_cuda(),
+    }
+except Exception as error:
+    data["platform_error"] = str(error)
 print("MARS_RUNTIME_JSON=" + json.dumps(data))
 '''
     result = command([sys.executable, "-c", probe], timeout=90)
@@ -90,8 +106,22 @@ print("MARS_RUNTIME_JSON=" + json.dumps(data))
                 imported and (root / "vllm-continuum").resolve()
                 in Path(imported).resolve().parents
             )
+            data["process_returncode"] = result["returncode"]
+            if result.get("stderr"):
+                data["diagnostics"] = result["stderr"]
+            required_extensions = ("vllm._C", "vllm._moe_C", "vllm.cumem_allocator")
+            data["probe_ok"] = bool(
+                result["returncode"] == 0
+                and data["vllm_from_this_checkout"]
+                and data.get("cuda_available")
+                and data.get("platform", {}).get("is_cuda")
+                and data.get("fa2", {}).get("import_ok")
+                and data.get("fa3", {}).get("import_ok")
+                and all(data.get("core_extensions", {}).get(name, {}).get("import_ok")
+                        for name in required_extensions)
+            )
             return data
-    return {"probe_failed": result}
+    return {"probe_ok": False, "probe_failed": result}
 
 
 def cuda_probe() -> dict:

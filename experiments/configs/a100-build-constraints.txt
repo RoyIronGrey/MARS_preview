@@ -1,0 +1,6 @@
+# Reuse the CUDA wheels already validated on the shared A100 server.
+torch==2.8.0+cu128
+torchvision==0.23.0+cu128
+torchaudio==2.8.0+cu128
+# Match the Stage 2 CMake family; upstream requires >=3.26.1.
+cmake>=3.26.1,<4
