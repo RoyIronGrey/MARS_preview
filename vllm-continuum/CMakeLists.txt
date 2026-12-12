@@ -257,7 +257,7 @@ set(VLLM_EXT_SRC
 if(VLLM_GPU_LANG STREQUAL "CUDA")
   SET(CUTLASS_ENABLE_HEADERS_ONLY ON CACHE BOOL "Enable only the header library")
 
-  # Set CUTLASS_REVISION. Used for FetchContent. Also fixes some bogus messages when building.
+  # Set CUTLASS_REVISION. Keep the default version fixed for reproducible builds.
   set(CUTLASS_REVISION "v4.0.0" CACHE STRING "CUTLASS revision to use")
 
   # Use the specified CUTLASS source directory for compilation if VLLM_CUTLASS_SRC_DIR is provided
@@ -271,6 +271,21 @@ if(VLLM_GPU_LANG STREQUAL "CUDA")
     endif()
     message(STATUS "The VLLM_CUTLASS_SRC_DIR is set, using ${VLLM_CUTLASS_SRC_DIR} for compilation")
     FetchContent_Declare(cutlass SOURCE_DIR ${VLLM_CUTLASS_SRC_DIR})
+  elseif(CUTLASS_REVISION STREQUAL "v4.0.0")
+    # Fetch only the required release sources instead of cloning every branch tip.
+    # Use a separate directory so an interrupted Git clone can remain untouched.
+    message(STATUS "Downloading verified CUTLASS v4.0.0 source archive")
+    FetchContent_Declare(
+        cutlass
+        URL https://codeload.github.com/NVIDIA/cutlass/tar.gz/refs/tags/v4.0.0
+        URL_HASH SHA256=44a121c5878827875856c175ebe82e955062e37cd61fcdf31ebe2e8874f2fc5c
+        DOWNLOAD_NAME cutlass-v4.0.0.tar.gz
+        SOURCE_DIR "${FETCHCONTENT_BASE_DIR}/cutlass-v4.0.0-src"
+        DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+        TIMEOUT 1800
+        INACTIVITY_TIMEOUT 180
+        TLS_VERIFY ON
+    )
   else()
     message(STATUS "Fetching CUTLASS ${CUTLASS_REVISION} from https://github.com/nvidia/cutlass.git")
     FetchContent_Declare(
@@ -280,7 +295,7 @@ if(VLLM_GPU_LANG STREQUAL "CUDA")
         GIT_TAG ${CUTLASS_REVISION}
         GIT_PROGRESS TRUE
 
-        # Speed up CUTLASS download by retrieving only the specified GIT_TAG instead of the history.
+        # Limit history depth for callers selecting a different branch/tag.
         # Important: If GIT_SHALLOW is enabled then GIT_TAG works only with branch names and tags.
         # So if the GIT_TAG above is updated to a commit hash, GIT_SHALLOW must be set to FALSE
         GIT_SHALLOW TRUE

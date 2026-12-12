@@ -23,7 +23,7 @@ bash experiments/scripts/build_a100_vllm.sh
 脚本先核对环境名称、实际 Python 路径、Python/PyTorch 版本及编译工具链，再执行后续步骤。无需重复创建环境或安装 CUDA toolkit，也不需要 sudo。
 
 1. 使用本仓库的 `requirements/build.txt` 和 `requirements/cuda.txt` 安装核心 Python 依赖，包括将 setuptools 调整至仓库要求的 `>=77,<80`。其他依赖从 PyPI 获取；已安装的 Torch/TorchVision/TorchAudio cu128 wheel 通过 [constraints](../experiments/configs/a100-build-constraints.txt) 固定版本。约束冲突会报错停止，不能自动换成其他 torch 或 CPU 版本。这份约束只固定关键版本，不是完整的依赖锁文件。
-2. 对本地 `vllm-continuum` 执行 editable 源码安装，使用 `--no-build-isolation --no-deps`；依赖在前一步处理。显式使用环境内 nvcc、GCC/G++、CUDA 开发目录，关闭预编译 wheel，设置 `MAX_JOBS=4`、`NVCC_THREADS=1`、`TORCH_CUDA_ARCH_LIST=8.0`。这些设置仅作用于脚本及子进程。CMake 还会从 GitHub 获取仓库指定提交的依赖源码。
+2. 对本地 `vllm-continuum` 执行 editable 源码安装，使用 `--no-build-isolation --no-deps`；依赖在前一步处理。显式使用环境内 nvcc、GCC/G++、CUDA 开发目录，关闭预编译 wheel，设置 `MAX_JOBS=4`、`NVCC_THREADS=1`、`TORCH_CUDA_ARCH_LIST=8.0`。这些设置仅作用于脚本及子进程。CMake 还会从 GitHub 获取依赖源码；默认 CUTLASS v4.0.0 已改用固定 SHA-256 的官方源码归档，其他依赖仍沿用仓库指定的 Git 提交。
 3. 执行 `pip check`、保存 Python 包版本，并检查本仓库 vLLM 的导入路径、核心 CUDA 扩展、FA2/FA3 扩展导入及 CUDA 平台识别。导入 FA3 仅检查动态库能否加载，不代表已经验证 A100 执行 FA3 内核；FA2/FA3 均导入与上游启动脚本的检查一致。
 
 这个阶段不安装 LMCache/Agent 前端、不下载或加载模型。它完成后还需要按实际实验路线安装可选依赖、运行模型请求及工作流基线。
@@ -40,7 +40,11 @@ bash experiments/scripts/build_a100_vllm.sh
 
 ### 停在 Enabling cumem allocator extension 很久
 
-服务器日志已确认 Python 依赖安装完成、`pip check` 通过，CMake 已识别 G++ 12.4.0、CUDA 12.8.93、Torch 及架构 8.0。最后输出为 `Enabling cumem allocator extension.`，尚未看到完成配置或 Ninja 的内核编译进度。紧接这段配置后，源码会通过 `FetchContent_MakeAvailable(cutlass)` 获取 GitHub 上的 CUTLASS v4.0.0，因此当前最可能是依赖获取等待；仅凭静态日志还不能确认进程实际停在哪里。
+服务器日志已确认 Python 依赖安装完成、`pip check` 通过，CMake 已识别 G++ 12.4.0、CUDA 12.8.93、Torch 及架构 8.0。最后输出为 `Enabling cumem allocator extension.`。随后提供的进程树已确认：CMake 配置持续约 52 分钟，`cutlass-subbuild` 下的 Git 克隆运行约 29 分钟，`cutlass-src` 仅约 21 MiB；当前停在 CUTLASS 获取阶段。这个 Ninja 进程用于依赖下载的子构建，进程列表尚未显示 CUDA 内核编译。
+
+旧的 CMake 下载命令含 `git clone --depth 1 --no-single-branch`；虽然限制了历史深度，仍会获取多个分支的浅历史。现在默认 v4.0.0 改用 [NVIDIA 官方发布版本](https://github.com/NVIDIA/cutlass/releases/tag/v4.0.0) 对应的源码归档，只获取所需版本。新的解压目录为 `.deps/cutlass-v4.0.0-src/`，保留之前未完成的 `.deps/cutlass-src/`。`VLLM_CUTLASS_SRC_DIR` 的本地源码覆盖和自选其他 CUTLASS revision 的 Git 获取方式继续可用。
+
+本机已从官方 `codeload.github.com` 下载并完整读取该归档：32,943,574 字节，6,855 个条目，确认 CUTLASS、CuTe 和 tools/util 必需头文件存在，版本头文件为 4.0.0；计算得到 SHA-256 `44a121c5878827875856c175ebe82e955062e37cd61fcdf31ebe2e8874f2fc5c`，并写入 CMake 的 `URL_HASH`。这是本机对官方归档的实测校验值，服务器仍需成功下载并通过相同校验。归档下载启用 TLS 验证、单次总超时 1800 秒及无活动超时 180 秒；未在本机进行 CUDA 源码编译。
 
 CMake 3.31 在当前项目策略下默认开启 `FETCHCONTENT_QUIET`，下载输出可能一直隐藏到操作失败。现在已关闭这个静默选项，并增加 CUTLASS 获取前后的状态信息。构建脚本也为子进程 Git 设置默认低速中止条件：HTTP 传输速度低于 1 字节/秒持续 180 秒时中止；保留调用者已设的覆盖值，不写 Git 持久配置。这是单次传输的低速条件，并不是整个构建或重试的总时间限制。
 
