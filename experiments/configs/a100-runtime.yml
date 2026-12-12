@@ -1,0 +1,14 @@
+# Stage 1 only: isolated Python/PyTorch runtime, no model download or vLLM build.
+# conda env create -f experiments/configs/a100-runtime.yml
+name: mars-a100
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - --index-url https://download.pytorch.org/whl/cu128
+      - torch==2.8.0
+      - torchvision==0.23.0
+      - torchaudio==2.8.0

@@ -11,7 +11,8 @@
 - 当前电脑是 Windows，尚未访问服务器，也未完成 A100 编译或 GPU 实验。
 - 已迁移到：`D:\Codex_workspace\Agent_Scheduling\MARS`；旧目录保留。
 - 用户已确认：Ubuntu 22.04.5 LTS、单张 A100 80 GB、约 629 GB 主存。
-- GitHub Fork 已确认：`https://github.com/RoyIronGrey/MARS_preview.git`，远端 `origin/main` 已获取；准备分支尚未上传，推送需要 GitHub 登录。
+- GitHub Fork：`https://github.com/RoyIronGrey/MARS_preview.git`；准备分支已上传，服务器已克隆并通过旧环境的 CUDA 小计算检查，尚未验证 MARS。
+- 最新环境诊断与分阶段命令见 [SERVER_PREFLIGHT.md](SERVER_PREFLIGHT.md)。当前先创建 `mars-a100` 运行环境，不执行下方原一键编译流程。
 
 ## 公用服务器的 NVML 错误
 
@@ -69,13 +70,12 @@ cat /etc/os-release
 
 ## 2. Git 同步方式
 
-个人 Fork `https://github.com/RoyIronGrey/MARS_preview.git` 已核实，已设置 `origin` 并成功执行 `git fetch origin`。`upstream` 指向官方仓库。本机 Windows 系统代理为 `127.0.0.1:10809`，已仅对当前 Git 仓库设置相同 HTTP 代理；该地址不适用于服务器，也不写入受版本控制的配置。准备分支仍需在用户自己的 PowerShell 中运行 `git push -u origin setup/a100-baseline` 并按提示完成 GitHub 登录。无需在聊天中提供密码或令牌。
+个人 Fork `https://github.com/RoyIronGrey/MARS_preview.git` 已核实；准备分支已上传，服务器已成功克隆。`origin` 指向个人仓库，`upstream` 指向官方仓库。本机 Windows 系统代理为 `127.0.0.1:10809`，已仅对当前 Git 仓库设置相同 HTTP 代理；该地址不适用于服务器，也不写入受版本控制的配置。
 
 确认个人 Fork 后，本地设置 `upstream` 为官方仓库，`origin` 为个人仓库；本地修改、提交、推送，再由服务器拉取同一个分支或具体提交。通过克隆方式下载，以保留 Git 历史。工作负载使用 Git LFS，首次克隆及同步后检查文件是否仍是指针。
 
 ```bash
-# 将此 URL 替换成已确认的个人仓库 URL，不能直接复制占位符。
-git clone <个人仓库URL> MARS
+git clone --branch setup/a100-baseline https://github.com/RoyIronGrey/MARS_preview.git MARS
 cd MARS
 git lfs install --local
 git lfs pull
@@ -93,7 +93,22 @@ git rev-parse HEAD
 
 模型权重、虚拟环境、编译产物和原始实验结果留在服务器。`outputs/` 已被上游忽略。实验时记录源码提交、模型版本和完整命令。
 
-## 3. 安装路线，收到环境信息后再执行
+## 3. 安装路线：先验证独立运行环境
+
+已收到服务器报告：旧环境的 CUDA 小计算通过，加载的内核驱动为 580.178.04，系统 nvcc 为 11.5。现在执行：
+
+```bash
+git pull --ff-only
+conda env create -f experiments/configs/a100-runtime.yml
+conda activate mars-a100
+python experiments/scripts/check_server.py --cuda-probe
+```
+
+如果环境已存在，不覆盖。详细版本和成功判据见 [SERVER_PREFLIGHT.md](SERVER_PREFLIGHT.md)。待新环境 CUDA 计算通过后，再安装对应的用户级编译工具链并构建 MARS。
+
+### 原一键安装流程，仅保留参考
+
+下面是上游安装方法的参考，不是当前阶段需要执行的命令。它创建的 `mars` 与当前阶段的 `mars-a100` 是两个不同环境，不能在新环境检查通过后再次误用它创建重复环境。
 
 上游安装脚本默认 Python 3.10，而 README/OpenHands 使用 Python 3.12。新建实验环境时显式指定版本。上游固定 PyTorch 2.8.0、cu128，源码编译会安装 CUDA toolkit 12.8.1；先核对 NVIDIA 驱动是否能承载该软件栈。
 
