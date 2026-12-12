@@ -11,7 +11,7 @@
 - 当前电脑是 Windows，尚未访问服务器，也未完成 A100 编译或 GPU 实验。
 - 已迁移到：`D:\Codex_workspace\Agent_Scheduling\MARS`；旧目录保留。
 - 用户已确认：Ubuntu 22.04.5 LTS、单张 A100 80 GB、约 629 GB 主存。
-- GitHub 账号已确认：`RoyIronGrey`；个人 Fork 尚未核实创建，尚未上传。
+- GitHub Fork 已确认：`https://github.com/RoyIronGrey/MARS_preview.git`，远端 `origin/main` 已获取；准备分支尚未上传，推送需要 GitHub 登录。
 
 ## 公用服务器的 NVML 错误
 
@@ -69,7 +69,7 @@ cat /etc/os-release
 
 ## 2. Git 同步方式
 
-建议在 GitHub 账号 `RoyIronGrey` 下 Fork 官方仓库。已获知账号和 Git 提交身份，但当前 Git 凭据管理器没有列出已登录账号，且电脑控制未获准访问 Chrome，因此尚不能代为验证或创建个人 Fork。无需提供密码或令牌。
+个人 Fork `https://github.com/RoyIronGrey/MARS_preview.git` 已核实，已设置 `origin` 并成功执行 `git fetch origin`。`upstream` 指向官方仓库。本机 Windows 系统代理为 `127.0.0.1:10809`，已仅对当前 Git 仓库设置相同 HTTP 代理；该地址不适用于服务器，也不写入受版本控制的配置。准备分支仍需在用户自己的 PowerShell 中运行 `git push -u origin setup/a100-baseline` 并按提示完成 GitHub 登录。无需在聊天中提供密码或令牌。
 
 确认个人 Fork 后，本地设置 `upstream` 为官方仓库，`origin` 为个人仓库；本地修改、提交、推送，再由服务器拉取同一个分支或具体提交。通过克隆方式下载，以保留 Git 历史。工作负载使用 Git LFS，首次克隆及同步后检查文件是否仍是指针。
 
