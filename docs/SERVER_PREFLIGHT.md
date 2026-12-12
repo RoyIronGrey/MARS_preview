@@ -1,6 +1,6 @@
-# A100 服务器首次检查与下一步
+# A100 服务器检查与分阶段安装
 
-依据：用户在服务器执行 `check_server.py --cuda-probe` 后提供的报告。记录日期：2026-12-12。
+依据：用户在服务器执行 `check_server.py --cuda-probe` 后提供的报告。记录日期：2026-12-12。当前已通过阶段 1；下一步执行阶段 2。
 
 ## 已通过
 
@@ -11,18 +11,21 @@
 - 现有 `ogbn-papers` 环境：Python 3.9.21、PyTorch 2.4.0+cu121。
 - 16×16 CUDA 矩阵乘法输出 4096.0，`compute_ok` 为 true。
 - Git LFS 可用，测试工作负载 35,414,232 字节，已取得实际内容，并非 LFS 指针。
+- 新报告源码为 `0c7358c03fd5ea8d45d8ec93ff831282e28a04da`。独立的 `mars-a100` 环境中，CPython 3.12.16、PyTorch 2.8.0+cu128、CUDA runtime 12.8 已通过相同矩阵计算，输出 4096.0，子进程返回 0；识别到 A100 80GB PCIe，计算能力 8.0。
 
-以上仅证明现有 PyTorch 环境的小计算成功，不代表 MARS 或新环境已经运行成功。
+以上证明新旧两个 PyTorch 环境的小计算均成功；尚未编译或验证 MARS，也尚未加载模型。
 
 ## 当前约束
 
 - NVML 用户库为 580.196，已加载 NVIDIA 内核模块为 580.178.04；nvidia-smi 返回版本不匹配错误。
 - 保持公用服务器的驱动、内核模块和系统 CUDA 不变；保持原 GNN 环境不变。
-- 当前 PATH 中的 nvcc 是 11.5.119。它不是 `torch.version.cuda`，不能用它编译此仓库所要求的 cu128 栈。
-- 报告所在文件系统约剩余 196.06 GiB；这不是所有磁盘或 Conda 缓存目录的容量。先检查新环境所在位置，暂不下载大模型。
+- 新环境报告时 PATH 中的 nvcc 仍是系统 11.5.119。`torch.version.cuda` 为 12.8 并不意味着已安装 12.8 编译器；阶段 2 将补充环境内的工具链。
+- 最新报告所在文件系统约剩余 184.20 GiB；这不是所有磁盘或 Conda 缓存目录的容量。工具链安装前查看环境和缓存所在磁盘，暂不下载大模型。
 - NVML 故障使 GPU 其他进程占用不可见；需按服务器已有的共享/预约方式确认使用时段。
 
 ## 阶段 1：独立 PyTorch 运行环境
+
+本阶段已在服务器验证通过。以下创建命令保留供首次部署参考，现有服务器直接转到阶段 2。
 
 配置文件：[experiments/configs/a100-runtime.yml](../experiments/configs/a100-runtime.yml)。
 
@@ -77,15 +80,60 @@ python -c "import torch; print('Torch:', torch.__version__); print('CUDA:', torc
 python experiments/scripts/check_server.py --cuda-probe
 ```
 
-预期 Torch 为 `2.8.0+cu128`、CUDA 为 `12.8`、`compute_ok` 为 true；实际结果仍待服务器验证。如果仍失败，提供 `tail -n 80 outputs/torch-install.log` 的输出；Pip 的 `--log` 会追加日志，保留本次运行末尾的错误。更长超时不能保证链路可用，持续失败时再针对实际失败域名准备下载或离线安装方案，不反复重建环境。
+上述续装后，服务器已报告 Torch 为 `2.8.0+cu128`、CUDA 为 `12.8`、`compute_ok` 为 true，本次下载问题已解决。重部署时如仍失败，可提供 `tail -n 80 outputs/torch-install.log` 的输出；Pip 的 `--log` 会追加日志，保留本次运行末尾的错误。更长超时不能保证链路可用，持续失败时再针对实际失败域名准备下载或离线安装方案，不反复重建环境。
 
 选项语义见 [Pip 官方文档](https://pip.pypa.io/en/stable/cli/pip/#general-options)。后续 MARS 扩展仍需匹配仓库固定的 torch/CUDA 栈。
 
+## 阶段 2：现有环境内的编译工具链
+
+配置文件：[experiments/configs/a100-toolchain.yml](../experiments/configs/a100-toolchain.yml)。沿用上游 CUDA toolkit 12.8.1，并选择 GCC/G++ 12、CMake 3.26.1 至 3.x、Ninja、Git 和 pkg-config。GCC 12 位于 NVIDIA CUDA 12.8 支持的宿主编译器范围内；显式固定版本用于避免求解时引入不受 CUDA 12.8 支持的新编译器。
+
+本阶段仅更新 `mars-a100` 的 Conda 包，不安装 Python 推理依赖、不编译 vLLM、不下载模型。配置没有 Pip 部分，不请求重新安装已验证的 torch；Conda 仍可能调整该环境的用户空间库，安装后需再次检查 torch/CUDA。系统驱动、系统 nvcc 和原 `ogbn-papers` 环境不变。
+
+NVML 仍然失效，可能影响 Conda 的 `__cuda` 虚拟包探测。这里根据已经实际成功的 cu128 计算，仅为本条 Conda 命令设置 `CONDA_OVERRIDE_CUDA=12.8`。这个选项影响依赖求解，不修复 NVML、不安装驱动，也不替代后续运行验证；不要在未经 CUDA 验证的其他机器上直接套用。
+
+在服务器 MARS 根目录运行：
+
+```bash
+git pull --ff-only
+conda activate mars-a100
+df -h . "$CONDA_PREFIX"
+mkdir -p outputs
+conda info --json > outputs/conda-before-toolchain.json
+CONDA_OVERRIDE_CUDA=12.8 conda env update -n mars-a100 \
+  -f experiments/configs/a100-toolchain.yml
+```
+
+`conda info --json` 中的 `pkgs_dirs` 是 Conda 缓存位置；如果不在上述磁盘，可对对应目录另行 `df -h`。不要加入 `--prune`，也不要运行上游另建 `mars` 的一键脚本。如果求解或下载失败，保留错误，先不执行后面的检查。
+
+只有安装成功后，重新激活以运行新编译器的激活钩子，再核对工具链：
+
+```bash
+conda deactivate
+conda activate mars-a100
+export CUDA_HOME="$CONDA_PREFIX"
+export CUDAToolkit_ROOT="$CONDA_PREFIX/targets/x86_64-linux"
+export CUDA_TOOLKIT_ROOT_DIR="$CUDAToolkit_ROOT"
+
+command -v nvcc
+"$CUDA_HOME/bin/nvcc" --version
+printf 'CC=%s\nCXX=%s\n' "$CC" "$CXX"
+"$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-g++" --version
+ls -l "$CUDAToolkit_ROOT/include/cuda.h" "$CUDAToolkit_ROOT/lib/libcudart.so"
+cmake --version
+python -c "import torch; from torch.utils.cpp_extension import CUDA_HOME; print('Torch:', torch.__version__); print('Runtime CUDA:', torch.version.cuda); print('Build CUDA_HOME:', CUDA_HOME)"
+python experiments/scripts/check_server.py --cuda-probe
+```
+
+成功判据：nvcc 路径位于 `mars-a100` 内且版本为 12.8，G++ 为 12.x，目标头文件和 libcudart 存在，CMake 为 3.x，Torch 仍为 2.8.0+cu128，`CUDA_HOME` 指向该环境，CUDA 小计算继续成功。上述路径符合本仓库对 conda-forge CUDA 的处理，但尚未在服务器核对；如布局不同，请保留实际输出再调整构建配置。export 只影响当前终端，后续构建时需要再次设置。
+
+本机仅检查配置与命令，无法在 Windows 上验证服务器的 Conda 求解或 CUDA 编译。
+
 ## 后续阶段
 
-1. 新运行环境检查成功后，在同一环境安装用户级 CUDA 12.8 工具链和构建依赖，显式指向该环境内的 nvcc，避免引用系统 11.5。
-2. 源码编译 MARS 修改版 vLLM，而非直接 pip 安装普通 vllm。源码发现 NVML 失败时的平台识别风险需在新环境中定位；必要时再做最小、可测试的源码适配。
-3. 导入检查成功后选择模型和短上下文，先单请求，再比较 FCFS 与 MARS。
+1. 工具链检查成功后，在同一环境安装仓库固定的 Python 构建与 CUDA 依赖，保留 torch 2.8.0+cu128；源码编译 MARS 修改版 vLLM。共享服务器初次构建限制 `MAX_JOBS=4`、`NVCC_THREADS=1`、`TORCH_CUDA_ARCH_LIST=8.0`，具体命令在编译器路径核对后提供。
+2. 导入检查和 CUDA 平台发现检查。源码发现 NVML 失败时的平台识别风险需在实际环境中定位；必要时再做最小、可测试的源码适配。
+3. 验证成功后选择模型和短上下文，先单请求，再比较 FCFS 与 MARS。
 
 不要在阶段 1 前直接调用上游一键安装脚本：它会在 NVML 查询失败后识别到系统 nvcc 11.5，默认配置下在版本检查处退出；手动覆盖版本选择后则会创建另外一个环境并继续全量构建。分阶段能更早判断新 PyTorch 栈是否可用。
 
@@ -93,3 +141,5 @@ python experiments/scripts/check_server.py --cuda-probe
 
 - [PyTorch 官方 2.8.0 历史安装命令](https://pytorch.org/get-started/previous-versions/#v280)：提供 cu128 wheel。
 - [NVIDIA CUDA 兼容性说明](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html)：较新的驱动通过向后兼容支持 CUDA 12.x 应用；具体扩展仍需实际验证。
+- [NVIDIA CUDA 12.8.1 Linux 安装指南](https://docs.nvidia.com/cuda/archive/12.8.1/cuda-installation-guide-linux/index.html#host-compiler-support-policy)：x86_64 支持 GCC 6.x 至 14.x。
+- [Conda-forge CUDA 文档](https://conda-forge.org/docs/user/cuda/)：CUDA 包、虚拟包探测与 `CONDA_OVERRIDE_CUDA`。

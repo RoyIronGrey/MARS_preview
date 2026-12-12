@@ -11,8 +11,8 @@
 - 当前电脑是 Windows，尚未访问服务器，也未完成 A100 编译或 GPU 实验。
 - 已迁移到：`D:\Codex_workspace\Agent_Scheduling\MARS`；旧目录保留。
 - 用户已确认：Ubuntu 22.04.5 LTS、单张 A100 80 GB、约 629 GB 主存。
-- GitHub Fork：`https://github.com/RoyIronGrey/MARS_preview.git`；准备分支已上传，服务器已克隆并通过旧环境的 CUDA 小计算检查，尚未验证 MARS。
-- 最新环境诊断与分阶段命令见 [SERVER_PREFLIGHT.md](SERVER_PREFLIGHT.md)。当前先创建 `mars-a100` 运行环境，不执行下方原一键编译流程。
+- GitHub Fork：`https://github.com/RoyIronGrey/MARS_preview.git`；准备分支已上传，服务器已克隆。旧环境与 `mars-a100`（Torch 2.8.0+cu128）的 CUDA 小计算均已通过，尚未编译或验证 MARS。
+- 最新环境诊断与分阶段命令见 [SERVER_PREFLIGHT.md](SERVER_PREFLIGHT.md)。当前执行阶段 2：向已有 `mars-a100` 添加编译工具链，不执行下方原一键编译流程。
 
 ## 公用服务器的 NVML 错误
 
@@ -95,16 +95,7 @@ git rev-parse HEAD
 
 ## 3. 安装路线：先验证独立运行环境
 
-已收到服务器报告：旧环境的 CUDA 小计算通过，加载的内核驱动为 580.178.04，系统 nvcc 为 11.5。现在执行：
-
-```bash
-git pull --ff-only
-conda env create -f experiments/configs/a100-runtime.yml
-conda activate mars-a100
-python experiments/scripts/check_server.py --cuda-probe
-```
-
-如果环境已存在，不覆盖。服务器已完成 Conda 创建，最新诊断确认 CPython/架构匹配，Pip 读取 torch 官方索引超时；请使用 [SERVER_PREFLIGHT.md 中的续装步骤](SERVER_PREFLIGHT.md#已遇到conda-完成pip-找不到-torch)，提高超时并保留下载日志，不要重复创建。详细版本和成功判据也见该文档。待新环境 CUDA 计算通过后，再安装对应的用户级编译工具链并构建 MARS。
+最新服务器报告确认独立 `mars-a100` 环境的 Torch 2.8.0+cu128 / CUDA 12.8 小计算成功，阶段 1 完成。系统 nvcc 仍为 11.5，接下来使用 [SERVER_PREFLIGHT.md 的阶段 2](SERVER_PREFLIGHT.md#阶段-2现有环境内的编译工具链) 添加环境内的 CUDA 12.8.1 和 GCC/G++ 12，并检查实际路径。保留已有环境，工具链检查完成后再构建 MARS。
 
 ### 原一键安装流程，仅保留参考
 
