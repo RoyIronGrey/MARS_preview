@@ -26,7 +26,7 @@
 
 配置文件：[experiments/configs/a100-runtime.yml](../experiments/configs/a100-runtime.yml)。
 
-该环境命名为 `mars-a100`，使用 Python 3.12、PyTorch 2.8.0 的 cu128 wheel，与仓库当前固定的 torch 版本一致。通过 Conda/Pip 安装用户环境，不安装系统驱动、不修改系统 nvcc、不下载模型、不编译 vLLM。
+该环境命名为 `mars-a100`，显式选择 CPython 3.12、PyTorch 2.8.0 的 cu128 wheel，与仓库当前固定的 torch 版本一致。通过 Conda/Pip 安装用户环境，不安装系统驱动、不修改系统 nvcc、不下载模型、不编译 vLLM。
 
 在服务器已克隆的 MARS 根目录运行：
 
@@ -46,6 +46,36 @@ python experiments/scripts/check_server.py --cuda-probe
 预期 Python 位于新环境目录，Torch 为 2.8.0+cu128，torch.version.cuda 为 12.8；CUDA 小计算仍为 `compute_ok: true`。NVML 警告可以继续存在，但不能忽略 CUDA 计算失败。
 
 如果创建过程中网络或包解析失败，停在首次错误处保留输出，不更改原 `ogbn-papers` 环境。这里不需要 sudo，也不需要管理员重启机器。
+
+### 已遇到：Conda 完成，Pip 找不到 torch
+
+服务器提供的新日志显示：源码已更新至 `e83702c`，Conda 的 `Executing transaction: done` 已完成，但 Pip 报 `No matching distribution found for torch==2.8.0 (from versions: none)`。因此 `mars-a100` 环境已创建，PyTorch 安装未完成；这一步尚未验证新环境的 CUDA，也不能据此诊断驱动失败。
+
+[PyTorch 官方 wheel 索引](https://download.pytorch.org/whl/cu128/torch/) 包含 `torch-2.8.0+cu128-cp312-cp312-manylinux_2_28_x86_64.whl`。当前日志没有解释 Pip 为什么未选择它，需要先检查实际解释器和 Pip 访问索引的结果。原配置只指定 Python 版本，现补上 CPython 构建约束；这是一项预防性修正，尚不能认定解释器实现就是本次失败原因。更新 YAML 不会自动修改已经创建的环境。
+
+不要重复 `conda env create` 或删除环境。在服务器的 MARS 根目录，更新文档后执行环境检查；包索引查询不下载 wheel、不安装包：
+
+```bash
+git pull --ff-only
+conda activate mars-a100
+mkdir -p outputs
+python -c "import sys, platform, sysconfig; print('Python:', sys.version); print('Executable:', sys.executable); print('Implementation:', platform.python_implementation()); print('Machine:', platform.machine()); print('SOABI:', sysconfig.get_config_var('SOABI')); print('Libc:', platform.libc_ver())"
+python -m pip --version
+python -m pip index versions torch --index-url https://download.pytorch.org/whl/cu128 --no-cache-dir --timeout 30 --retries 1 -vv > outputs/torch-index.log 2>&1
+tail -n 80 outputs/torch-index.log
+```
+
+检查目标是环境路径下的 CPython 3.12、x86_64，以及 Pip 能列出 `2.8.0+cu128`。如未满足，保留 `outputs/torch-index.log` 和前面两条 Python 命令的输出，用于区分解释器/ABI、网络/证书、索引响应或 Pip 选项问题。
+
+只有解释器符合且索引能列出目标版本时，才在这个已激活的环境继续安装，然后执行 CUDA 检查：
+
+```bash
+python -m pip install torch==2.8.0 torchvision==0.23.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128 --no-cache-dir
+# 上一条安装成功后再运行：
+python experiments/scripts/check_server.py --cuda-probe
+```
+
+不要通过更换为任意 torch 版本或安装 CPU wheel 绕过错误，后续 MARS 扩展需要匹配仓库固定的 torch/CUDA 栈。
 
 ## 后续阶段
 

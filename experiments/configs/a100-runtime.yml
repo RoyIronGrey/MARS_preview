@@ -5,7 +5,8 @@ channels:
   - conda-forge
   - nodefaults
 dependencies:
-  - python=3.12
+  # Match the CPython wheels provided by PyTorch; keep other implementations out.
+  - python=3.12.*=*cpython*
   - pip
   - pip:
       - --index-url https://download.pytorch.org/whl/cu128

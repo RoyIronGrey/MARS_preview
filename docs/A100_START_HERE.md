@@ -104,7 +104,7 @@ conda activate mars-a100
 python experiments/scripts/check_server.py --cuda-probe
 ```
 
-如果环境已存在，不覆盖。详细版本和成功判据见 [SERVER_PREFLIGHT.md](SERVER_PREFLIGHT.md)。待新环境 CUDA 计算通过后，再安装对应的用户级编译工具链并构建 MARS。
+如果环境已存在，不覆盖。服务器最新一次尝试已完成 Conda 创建，但 Pip 未找到 torch；请使用 [SERVER_PREFLIGHT.md 中的诊断与续装步骤](SERVER_PREFLIGHT.md#已遇到conda-完成pip-找不到-torch)，不要重复创建。详细版本和成功判据也见该文档。待新环境 CUDA 计算通过后，再安装对应的用户级编译工具链并构建 MARS。
 
 ### 原一键安装流程，仅保留参考
 
