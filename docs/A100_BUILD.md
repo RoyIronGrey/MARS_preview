@@ -1,6 +1,6 @@
 # A100：编译 MARS 修改版 vLLM
 
-记录日期：2026-12-13。源码编译、安装、扩展导入、CUDA 平台识别和小计算均已通过。当前按 [A100_LOCAL_MODEL.md](A100_LOCAL_MODEL.md) 复用 EB-RAG 权重做单请求测试，无需重新编译。
+记录日期：2026-12-13。源码编译、安装、扩展导入、CUDA 平台识别、小计算及 Qwen2.5-7B 单请求生成均已通过。[A100_LOCAL_MODEL.md](A100_LOCAL_MODEL.md) 记录实际结果和后续工作流准备检查，无需重新编译。
 
 ## 已验证的基础环境
 
@@ -8,7 +8,7 @@
 - `mars-a100`：CPython 3.12.16，Torch 2.8.0+cu128，CUDA runtime 12.8。
 - 环境内 nvcc 12.8.93、G++ 12.4.0、CMake 3.31.8；CUDA 头文件和 libcudart 均位于环境内。
 - `CUDA_HOME` 为 `/home/yunzhen/anaconda3/envs/mars-a100`。工具链安装后再次执行 CUDA 小计算，输出 4096.0，返回 0。
-- NVML 版本不匹配仍然存在，源码 `7861bb4` 的 `NonNvmlCudaPlatform` 已在服务器验证通过；模型运行尚未验证。
+- NVML 版本不匹配仍然存在，源码 `7861bb4` 的 `NonNvmlCudaPlatform` 已在服务器验证通过；源码 `dd6e1c8` 下模型已成功加载并生成 11 token。
 
 ## 已完成：更新 Python 并检查 CUDA 平台
 

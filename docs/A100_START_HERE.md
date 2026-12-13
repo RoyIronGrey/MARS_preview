@@ -8,11 +8,11 @@
 - 本次克隆的上游提交：`d2e34d007ad2013b4a2513efdb9b2f9b606369f6`。
 - 本地准备分支：`setup/a100-baseline`。
 - 这里增加环境检查、分阶段配置和独立构建脚本；MARS 调度算法和上游安装脚本未修改。
-- 当前电脑是 Windows，未直接访问服务器。用户提供的日志已确认服务器 A100 源码编译安装成功，模型和性能实验尚未执行。
+- 当前电脑是 Windows，未直接访问服务器。用户提供的日志及 JSON 已确认 A100 源码编译安装和 Qwen2.5-7B 单请求推理成功；工作流和性能实验尚未执行。
 - 已迁移到：`D:\Codex_workspace\Agent_Scheduling\MARS`；旧目录保留。
 - 用户已确认：Ubuntu 22.04.5 LTS、A100 80 GB + V100 32 GB、约 629 GB 主存；当前仅使用 A100。
 - GitHub Fork：`https://github.com/RoyIronGrey/MARS_preview.git`；准备分支已上传，服务器已克隆。源码编译、扩展导入和 `NonNvmlCudaPlatform` 运行检查均已成功。
-- 当前按 [A100_LOCAL_MODEL.md](A100_LOCAL_MODEL.md) 复用 EB-RAG 的本地权重做单请求测试，不重新运行编译脚本。
+- [A100_LOCAL_MODEL.md](A100_LOCAL_MODEL.md) 已记录实际生成结果和后续任务资产/CPU 拓扑检查；当前转向少量多轮工作流，不重复编译或单请求测试。
 
 ## 公用服务器的 NVML 错误
 
@@ -29,7 +29,7 @@ cat outputs/server_info_cuda.json
 
 `--cuda-probe` 在独立子进程中使用当前环境的 PyTorch，执行一个 16×16 的矩阵乘法；会创建 CUDA 上下文并占用少量显存，不加载模型。脚本将 NVML 查询失败和 CUDA 计算结果分开记录。`compute_ok: true` 仅证明该环境能执行这个小计算，不能证明新的 PyTorch/CUDA 组合或 MARS 已经兼容。
 
-代码检查还发现两层不同逻辑：`vllm/platforms/cuda.py` 包含 `NonNvmlCudaPlatform`，但 `vllm/platforms/__init__.py` 的 CUDA 平台自动发现仍先查询 NVML，常规 A100 主机在这里可能无法被识别。因此，PyTorch 计算成功之后，仍需单独验证 MARS 的平台发现；本次迁移没有对核心平台检测打补丁或伪造 NVML 结果。
+平台自动发现已在提交 `7861bb4` 中添加 NVML 故障后的 CUDA runtime 回退，复用 `NonNvmlCudaPlatform`。服务器随后确认平台发现、小计算和实际模型生成均已通过；系统 NVML 故障仍未修复。
 
 共享 GPU 的占用情况也不能由失败的 nvidia-smi 查询判断。正式跑模型前，按服务器现有的资源分配方式确认使用时段，不能将“查询不到其他进程”当成“无人使用”。先保留上述报告中的 `/proc/driver/nvidia/version` 内容，决定独立用户环境应采用何种软件栈，再进行安装。
 
@@ -95,7 +95,7 @@ git rev-parse HEAD
 
 ## 3. 安装路线：先验证独立运行环境
 
-最新服务器报告确认 `mars-a100` 的 Torch 2.8.0+cu128 小计算成功，环境内 nvcc 12.8.93 / G++ 12.4.0 / CMake 3.31.8、头文件和库路径均通过检查。现在按 [A100_BUILD.md](A100_BUILD.md) 构建修改版 vLLM。保留已有环境和系统工具链。
+环境、工具链、修改版 vLLM 的构建安装和本地模型生成均已通过。当前转到 [A100_LOCAL_MODEL.md](A100_LOCAL_MODEL.md) 的工作流准备检查；以下安装命令仅供首次部署参考。
 
 ### 原一键安装流程，仅保留参考
 
@@ -119,7 +119,7 @@ CUDA_VERSION_OVERRIDE 只选择安装配置，不升级驱动、也不证明驱�
 
 ## 4. 实验顺序
 
-1. 确认模型能够加载，单次推理正常。
+1. 已完成：Qwen2.5-7B 能够加载，单次推理正常。
 2. 使用已核验资源完整的少量任务，先跑 FCFS，再跑 MARS。
 3. 在相同模型、上下文、CPU 绑定、任务和负载下比较两种策略。
 4. 再逐步增加并发、上下文和请求数量，保存事件与汇总信息。
@@ -141,13 +141,13 @@ python experiments/scripts/validate_agent_cli_workload.py \
 ```bash
 CUDA_VISIBLE_DEVICES=0 VLLM_FLASH_ATTN_VERSION=2 \
 MODEL_PATH=/实际模型目录 TASKS_PATH=/已验证任务子集.jsonl \
-CPU_GPU=0-1 CPU_TOOL=2-5 MAX_MODEL_LEN=4096 \
+CPU_GPU=0-1 CPU_TOOL=2-5 MAX_MODEL_LEN=4096 GPU_MEMORY_UTILIZATION=0.30 \
 NUM_REQUESTS=5 RPS=0.05 ENFORCE_EAGER=1 SCHEDULING_POLICY=fcfs \
   bash experiments/scripts/run_baseline_continuum.sh
 
 CUDA_VISIBLE_DEVICES=0 VLLM_FLASH_ATTN_VERSION=2 \
 MODEL_PATH=/实际模型目录 TASKS_PATH=/已验证任务子集.jsonl \
-CPU_GPU=0-1 CPU_TOOL=2-5 MAX_MODEL_LEN=4096 \
+CPU_GPU=0-1 CPU_TOOL=2-5 MAX_MODEL_LEN=4096 GPU_MEMORY_UTILIZATION=0.30 \
 NUM_REQUESTS=5 RPS=0.05 ENFORCE_EAGER=1 SCHEDULING_POLICY=mars \
   bash experiments/scripts/run_baseline_continuum.sh
 ```
