@@ -96,7 +96,20 @@ def cuda_platform_plugin() -> Optional[str]:
             logger.debug("Confirmed CUDA platform is available on Jetson.")
             is_cuda = True
         else:
-            logger.debug("CUDA platform is not available because: %s", str(e))
+            # A driver/NVML mismatch can leave CUDA computation usable. The
+            # cuda module already selects NonNvmlCudaPlatform in this case;
+            # allow discovery to reach it only if the CUDA runtime sees a GPU.
+            import torch
+            is_cuda = (not vllm_version_matches_substr("cpu")
+                       and torch.version.cuda is not None
+                       and torch.cuda.is_available()
+                       and torch.cuda.device_count() > 0)
+            if is_cuda:
+                logger.warning(
+                    "NVML platform discovery failed (%s); using CUDA runtime "
+                    "discovery. NVML inventory remains unavailable.", str(e))
+            else:
+                logger.debug("CUDA platform is not available because: %s", str(e))
 
     return "vllm.platforms.cuda.CudaPlatform" if is_cuda else None
 

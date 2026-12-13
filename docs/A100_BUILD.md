@@ -1,6 +1,6 @@
 # A100：编译 MARS 修改版 vLLM
 
-记录日期：2026-12-13。服务器已通过独立环境和工具链检查；本地 CUTLASS 已生效，本轮定位并修复 A100 的 FlashMLA 无用下载。
+记录日期：2026-12-13。服务器已完成 469 个构建任务并成功安装 vLLM，全部受检扩展导入通过；当前只处理 NVML 失败后的 CUDA 平台识别，无需重新编译。
 
 ## 已验证的基础环境
 
@@ -10,7 +10,38 @@
 - `CUDA_HOME` 为 `/home/yunzhen/anaconda3/envs/mars-a100`。工具链安装后再次执行 CUDA 小计算，输出 4096.0，返回 0。
 - NVML 版本不匹配仍然存在，MARS 的平台发现和模型运行尚未验证。
 
+## 当前下一步：仅更新 Python 并检查 CUDA 平台
+
+服务器日志已确认 `Successfully built vllm`、`Successfully installed vllm-0.1.dev26+g18622fa8c.d20261212` 和 `No broken requirements found`。`_C`、`_moe_C`、`cumem_allocator`、FA2、FA3 均从本仓库导入成功，进程返回 0；但平台为 `UnspecifiedPlatform`、`is_cuda: false`，因此脚本在运行验证阶段返回失败。CUDA 编译与安装已经成功，尚未加载模型。
+
+根因与之前 NVML 故障一致：平台发现先调用 NVML，常规 A100 在这一步异常后没有继续检查已可用的 CUDA runtime；而 `cuda.py` 已有 `NonNvmlCudaPlatform`。本次在 NVML 异常分支补充 PyTorch runtime 检查，只有非 CPU 版 vLLM、CUDA 版 Torch、CUDA 可用且可见设备数大于零时才激活现有 CUDA 平台，保留正常 NVML 与 Jetson 行为。NVML 管理查询仍然失败，也没有伪造 GPU 占用情况。
+
+修改仅涉及 Python 文件，editable 安装会加载拉取后的源码；已有 `.so`、Python 依赖和 CUDA toolkit 均复用。不要再用构建脚本进行这次检查。
+
+最新未屏蔽设备的报告还显示第二张 V100：Torch 逻辑设备 0 为 A100，设备 1 为 V100。本轮按该报告先仅暴露设备 0，输出中应只剩 A100；如果实际设备映射不同，先确认分配的 A100 再加载模型。
+
+在服务器 MARS 根目录执行：
+
+```bash
+conda activate mars-a100
+if git -c http.version=HTTP/1.1 pull --ff-only &&
+   grep -Fq 'using CUDA runtime' vllm-continuum/vllm/platforms/__init__.py; then
+  mkdir -p outputs
+  CUDA_VISIBLE_DEVICES=0 python experiments/scripts/check_server.py \
+    --runtime --cuda-probe > outputs/runtime-after-nvml-fallback.json &&
+  python -c "import json; r=json.load(open('outputs/runtime-after-nvml-fallback.json')); print(json.dumps({'runtime':r['runtime'], 'cuda_probe':r['cuda_probe']}, indent=2))"
+else
+  echo 'Code sync failed or runtime fallback fix is absent; check was not started.'
+fi
+```
+
+预期平台为 `NonNvmlCudaPlatform`、`device_type: cuda`、`is_cuda: true`，`runtime.probe_ok` 和 `cuda_probe.compute_ok` 均为 true，唯一可见设备为 A100。NVML 警告可以继续出现；即使这些检查通过，模型请求、工作流和性能实验仍待验证。
+
+本次新增 9 项 CPU 上的真实发现函数模拟测试，覆盖 NVML 故障时 CUDA 有无可用设备、CPU vLLM/Torch 包、健康 NVML、非 NVML 异常和 Jetson 原分支；合计 23 项本地测试通过。实际服务器上的新平台检查仍待执行。
+
 ## 执行构建
+
+以下保留供首次部署或需要重新编译时参考。当前服务器已安装成功，应执行上方 Python 层运行检查。
 
 在 Linux 服务器的 MARS 根目录执行：
 
@@ -138,7 +169,7 @@ fi
 
 A100 预期显示 `Skipping FlashMLA source download`。保留已有环境、CUTLASS 和失败的 `.deps/flashmla-*` 缓存即可，本次无需手工清理缓存。后续 FlashAttention 仍按上游指定提交获取；该步骤若有新错误，需依据新日志继续处理。
 
-本机使用 CMake 3.31.10 的真实脚本执行测试、模拟下载与扩展构建回调，验证 A100、Hopper、混合架构、低版本 CUDA、本地 FlashMLA 源码覆盖等 5 个分支；加上原有 9 项测试共 14 项通过。测试不访问 GPU、不构建 CUDA 内核，实际 A100 源码编译仍待服务器验证。
+FlashMLA 架构分支已使用真实 CMake 脚本、模拟下载与扩展构建回调测试覆盖。后续服务器日志已确认全部受检 CUDA 扩展编译和导入成功。
 
 ### CUTLASS 归档下载没有输出：查看文件大小或离线传输
 
@@ -193,6 +224,6 @@ bash experiments/scripts/build_a100_vllm.sh --deps-only
 bash experiments/scripts/build_a100_vllm.sh --build-only
 ```
 
-本机 Windows 上已完成 Bash 语法、9 项模拟/报告测试和 5 项 CMake 分支测试：错误环境不会安装、依赖失败不会继续编译、构建失败不会继续运行检查、进程异常退出或缺少扩展/平台/源码路径不被报告为通过，A100 不获取其不支持的 FlashMLA 内核依赖。未在本机安装推理依赖或执行 CUDA 编译；实际构建和模型运行均待服务器验证。
+本机 Windows 上已通过 23 项模拟/CMake 测试，涵盖构建停止条件、导入报告、FlashMLA 架构判断和 NVML 异常后的 CUDA 发现。未在本机安装推理依赖或执行 CUDA 编译；服务器已确认编译安装与扩展导入成功，新的平台适配和模型运行仍待服务器验证。
 
 参考：[vLLM 对已有 PyTorch 的源码构建说明](https://docs.vllm.ai/en/v0.10.1/getting_started/installation/gpu.html#use-an-existing-pytorch-installation)、[Pip install 选项](https://pip.pypa.io/en/stable/cli/pip_install/)、[Git HTTP 协议选择](https://git-scm.com/docs/git-config#Documentation/git-config.txt-httpversion)。此处依赖版本以本仓库文件为准。

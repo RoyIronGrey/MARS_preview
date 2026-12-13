@@ -8,11 +8,11 @@
 - 本次克隆的上游提交：`d2e34d007ad2013b4a2513efdb9b2f9b606369f6`。
 - 本地准备分支：`setup/a100-baseline`。
 - 这里增加环境检查、分阶段配置和独立构建脚本；MARS 调度算法和上游安装脚本未修改。
-- 当前电脑是 Windows，尚未访问服务器，也未完成 A100 编译或 GPU 实验。
+- 当前电脑是 Windows，未直接访问服务器。用户提供的日志已确认服务器 A100 源码编译安装成功，模型和性能实验尚未执行。
 - 已迁移到：`D:\Codex_workspace\Agent_Scheduling\MARS`；旧目录保留。
 - 用户已确认：Ubuntu 22.04.5 LTS、单张 A100 80 GB、约 629 GB 主存。
-- GitHub Fork：`https://github.com/RoyIronGrey/MARS_preview.git`；准备分支已上传，服务器已克隆。旧环境与 `mars-a100`（Torch 2.8.0+cu128）的 CUDA 小计算均已通过，尚未编译或验证 MARS。
-- 最新环境诊断见 [SERVER_PREFLIGHT.md](SERVER_PREFLIGHT.md)。工具链与 CUDA 小计算已实测通过，当前按 [A100_BUILD.md](A100_BUILD.md) 的 FlashMLA 恢复步骤继续阶段 3，保留已生效的本地 CUTLASS 路径，不执行下方原一键编译流程。
+- GitHub Fork：`https://github.com/RoyIronGrey/MARS_preview.git`；准备分支已上传，服务器已克隆。源码编译、安装和受检扩展导入均成功；运行验证停在 NVML 失败后的平台识别。
+- 当前按 [A100_BUILD.md](A100_BUILD.md) 的「仅更新 Python 并检查 CUDA 平台」继续，不重新运行编译脚本。工具链与 CUDA 小计算已实测通过。
 
 ## 公用服务器的 NVML 错误
 

@@ -231,7 +231,10 @@ def main() -> None:
     if args.cuda_probe:
         report["cuda_probe"] = cuda_probe()
         if not gpus and report["cuda_probe"].get("compute_ok"):
-            warnings.append("The tiny CUDA computation passed while NVML inventory failed. MARS platform detection and model execution still require validation.")
+            if report.get("runtime", {}).get("probe_ok"):
+                warnings.append("CUDA computation and vLLM import/platform checks passed while NVML inventory failed. Model execution remains unverified.")
+            else:
+                warnings.append("The tiny CUDA computation passed while NVML inventory failed. MARS platform detection and model execution still require validation.")
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
