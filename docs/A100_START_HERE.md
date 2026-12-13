@@ -8,11 +8,11 @@
 - 本次克隆的上游提交：`d2e34d007ad2013b4a2513efdb9b2f9b606369f6`。
 - 本地准备分支：`setup/a100-baseline`。
 - 这里增加环境检查、分阶段配置和独立构建脚本；MARS 调度算法和上游安装脚本未修改。
-- 当前电脑是 Windows，未直接访问服务器。用户提供的日志及原始文件已确认 A100 源码编译安装、Qwen2.5-7B 单请求和 FCFS/MARS 单工作流工具往返成功；并发和性能实验尚未执行。
+- 当前电脑是 Windows，未直接访问服务器。用户提供的原始文件已确认 A100 源码编译安装、Qwen2.5-7B 单请求和 FCFS/MARS 在 1/2/4 个工作流下的工具往返成功；资源压力和正式性能实验尚未执行。
 - 已迁移到：`D:\Codex_workspace\Agent_Scheduling\MARS`；旧目录保留。
 - 用户已确认：Ubuntu 22.04.5 LTS、A100 80 GB + V100 32 GB、约 629 GB 主存；当前仅使用 A100。
 - GitHub Fork：`https://github.com/RoyIronGrey/MARS_preview.git`；准备分支已上传，服务器已克隆。源码编译、扩展导入和 `NonNvmlCudaPlatform` 运行检查均已成功。
-- [A100_LOCAL_MODEL.md](A100_LOCAL_MODEL.md) 已记录实际生成结果；[A100_WORKFLOW_SMOKE.md](A100_WORKFLOW_SMOKE.md) 已记录两种策略单工作流通过，当前直接验证 2、4 个工作流。
+- [A100_LOCAL_MODEL.md](A100_LOCAL_MODEL.md) 已记录实际生成结果；[A100_WORKFLOW_SMOKE.md](A100_WORKFLOW_SMOKE.md) 已记录全部六组功能检查通过，当前进入资源压力与收益空间测量设计。
 
 ## 公用服务器的 NVML 错误
 

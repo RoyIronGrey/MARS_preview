@@ -14,7 +14,7 @@
 - 新报告源码为 `0c7358c03fd5ea8d45d8ec93ff831282e28a04da`。独立的 `mars-a100` 环境中，CPython 3.12.16、PyTorch 2.8.0+cu128、CUDA runtime 12.8 已通过相同矩阵计算，输出 4096.0，子进程返回 0；识别到 A100 80GB PCIe，计算能力 8.0。
 - 工具链重试安装后已收到实测：nvcc 位于 `mars-a100/bin/`，版本 12.8.93；G++ 12.4.0，CMake 3.31.8；环境内 CUDA 头文件、libcudart 和 CUDA_HOME 均正确，安装后的 CUDA 小计算再次通过。
 
-后续服务器在源码 `7861bb4` 下确认扩展导入、`NonNvmlCudaPlatform` 识别和 CUDA 小计算通过；源码 `dd6e1c8` 下成功加载 Qwen2.5-7B 并生成 11 token；源码 `b46e0aa` 下 FCFS/MARS 各完成一个三轮文件工具工作流，`functional_ok: true`。并发和性能实验尚未执行。
+后续服务器在源码 `7861bb4` 下确认扩展导入、`NonNvmlCudaPlatform` 识别和 CUDA 小计算通过；源码 `dd6e1c8` 下成功加载 Qwen2.5-7B 并生成 11 token；源码 `b46e0aa` 下 FCFS/MARS 在 1/2/4 个工作流下全部通过，六组共 14 个工作流均完成三轮文件工具往返。资源压力和正式性能实验尚未执行。
 
 ## 当前约束
 
