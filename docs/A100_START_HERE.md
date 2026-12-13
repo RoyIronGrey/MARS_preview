@@ -10,9 +10,9 @@
 - 这里增加环境检查、分阶段配置和独立构建脚本；MARS 调度算法和上游安装脚本未修改。
 - 当前电脑是 Windows，未直接访问服务器。用户提供的日志已确认服务器 A100 源码编译安装成功，模型和性能实验尚未执行。
 - 已迁移到：`D:\Codex_workspace\Agent_Scheduling\MARS`；旧目录保留。
-- 用户已确认：Ubuntu 22.04.5 LTS、单张 A100 80 GB、约 629 GB 主存。
-- GitHub Fork：`https://github.com/RoyIronGrey/MARS_preview.git`；准备分支已上传，服务器已克隆。源码编译、安装和受检扩展导入均成功；运行验证停在 NVML 失败后的平台识别。
-- 当前按 [A100_BUILD.md](A100_BUILD.md) 的「仅更新 Python 并检查 CUDA 平台」继续，不重新运行编译脚本。工具链与 CUDA 小计算已实测通过。
+- 用户已确认：Ubuntu 22.04.5 LTS、A100 80 GB + V100 32 GB、约 629 GB 主存；当前仅使用 A100。
+- GitHub Fork：`https://github.com/RoyIronGrey/MARS_preview.git`；准备分支已上传，服务器已克隆。源码编译、扩展导入和 `NonNvmlCudaPlatform` 运行检查均已成功。
+- 当前按 [A100_LOCAL_MODEL.md](A100_LOCAL_MODEL.md) 复用 EB-RAG 的本地权重做单请求测试，不重新运行编译脚本。
 
 ## 公用服务器的 NVML 错误
 

@@ -1,18 +1,20 @@
 # A100：编译 MARS 修改版 vLLM
 
-记录日期：2026-12-13。服务器已完成 469 个构建任务并成功安装 vLLM，全部受检扩展导入通过；当前只处理 NVML 失败后的 CUDA 平台识别，无需重新编译。
+记录日期：2026-12-13。源码编译、安装、扩展导入、CUDA 平台识别和小计算均已通过。当前按 [A100_LOCAL_MODEL.md](A100_LOCAL_MODEL.md) 复用 EB-RAG 权重做单请求测试，无需重新编译。
 
 ## 已验证的基础环境
 
-- Ubuntu 22.04.5 / x86_64，单张 A100 80GB PCIe，计算能力 8.0。
+- Ubuntu 22.04.5 / x86_64，服务器有 A100 80GB PCIe 和 V100 32GB；当前检查仅暴露 A100，计算能力 8.0。
 - `mars-a100`：CPython 3.12.16，Torch 2.8.0+cu128，CUDA runtime 12.8。
 - 环境内 nvcc 12.8.93、G++ 12.4.0、CMake 3.31.8；CUDA 头文件和 libcudart 均位于环境内。
 - `CUDA_HOME` 为 `/home/yunzhen/anaconda3/envs/mars-a100`。工具链安装后再次执行 CUDA 小计算，输出 4096.0，返回 0。
-- NVML 版本不匹配仍然存在，MARS 的平台发现和模型运行尚未验证。
+- NVML 版本不匹配仍然存在，源码 `7861bb4` 的 `NonNvmlCudaPlatform` 已在服务器验证通过；模型运行尚未验证。
 
-## 当前下一步：仅更新 Python 并检查 CUDA 平台
+## 已完成：更新 Python 并检查 CUDA 平台
 
-服务器日志已确认 `Successfully built vllm`、`Successfully installed vllm-0.1.dev26+g18622fa8c.d20261212` 和 `No broken requirements found`。`_C`、`_moe_C`、`cumem_allocator`、FA2、FA3 均从本仓库导入成功，进程返回 0；但平台为 `UnspecifiedPlatform`、`is_cuda: false`，因此脚本在运行验证阶段返回失败。CUDA 编译与安装已经成功，尚未加载模型。
+服务器已提供源码 `7861bb4` 下的结果：唯一可见 GPU 为 A100，`NonNvmlCudaPlatform`、`is_cuda: true`、`probe_ok: true`，CUDA 小计算 `compute_ok: true`。以下保留故障定位与复查命令；当前转到 [本地模型测试](A100_LOCAL_MODEL.md)。
+
+此前日志已确认 `Successfully built vllm`、`Successfully installed vllm-0.1.dev26+g18622fa8c.d20261212` 和 `No broken requirements found`。当时 `_C`、`_moe_C`、`cumem_allocator`、FA2、FA3 均从本仓库导入成功，进程返回 0；平台为 `UnspecifiedPlatform`、`is_cuda: false`，因此脚本在运行验证阶段返回失败。该平台发现问题现已修复，CUDA 扩展无需重编译。
 
 根因与之前 NVML 故障一致：平台发现先调用 NVML，常规 A100 在这一步异常后没有继续检查已可用的 CUDA runtime；而 `cuda.py` 已有 `NonNvmlCudaPlatform`。本次在 NVML 异常分支补充 PyTorch runtime 检查，只有非 CPU 版 vLLM、CUDA 版 Torch、CUDA 可用且可见设备数大于零时才激活现有 CUDA 平台，保留正常 NVML 与 Jetson 行为。NVML 管理查询仍然失败，也没有伪造 GPU 占用情况。
 
@@ -37,7 +39,7 @@ fi
 
 预期平台为 `NonNvmlCudaPlatform`、`device_type: cuda`、`is_cuda: true`，`runtime.probe_ok` 和 `cuda_probe.compute_ok` 均为 true，唯一可见设备为 A100。NVML 警告可以继续出现；即使这些检查通过，模型请求、工作流和性能实验仍待验证。
 
-本次新增 9 项 CPU 上的真实发现函数模拟测试，覆盖 NVML 故障时 CUDA 有无可用设备、CPU vLLM/Torch 包、健康 NVML、非 NVML 异常和 Jetson 原分支；合计 23 项本地测试通过。实际服务器上的新平台检查仍待执行。
+平台适配新增的 9 项发现函数模拟测试覆盖 CPU 包、CUDA 可用性、健康 NVML、非 NVML 异常和 Jetson 原分支；随后服务器也已确认实际平台检查通过。
 
 ## 执行构建
 
