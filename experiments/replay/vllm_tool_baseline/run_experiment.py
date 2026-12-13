@@ -1644,6 +1644,11 @@ async def main_async(args: argparse.Namespace) -> None:
         )
 
     # Create in-process AsyncLLM engine.
+    batch_limits = {}
+    if args.max_num_seqs is not None:
+        batch_limits["max_num_seqs"] = int(args.max_num_seqs)
+    if args.max_num_batched_tokens is not None:
+        batch_limits["max_num_batched_tokens"] = int(args.max_num_batched_tokens)
     engine_args = AsyncEngineArgs(
         model=str(args.model_path),
         served_model_name=(str(args.served_model_name) if args.served_model_name else None),
@@ -1667,6 +1672,7 @@ async def main_async(args: argparse.Namespace) -> None:
         kv_transfer_config=kv_transfer_cfg,
         kv_events_config=kv_events_cfg,
         enable_log_requests=bool(args.log_requests),
+        **batch_limits,
     )
     engine = AsyncLLM.from_engine_args(engine_args)
 
@@ -2823,6 +2829,10 @@ def main() -> None:
     ap.add_argument("--tensor-parallel-size", type=int, default=1)
     ap.add_argument("--dtype", type=str, default="auto")
     ap.add_argument("--max-model-len", type=int, default=260000)
+    ap.add_argument("--max-num-seqs", type=int, default=None,
+                    help="Optional engine batch limit; unset keeps the vLLM default.")
+    ap.add_argument("--max-num-batched-tokens", type=int, default=None,
+                    help="Optional engine token budget; unset keeps the vLLM default.")
     ap.add_argument(
         "--enable-prefix-caching",
         action=argparse.BooleanOptionalAction,

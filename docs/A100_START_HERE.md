@@ -12,7 +12,7 @@
 - 已迁移到：`D:\Codex_workspace\Agent_Scheduling\MARS`；旧目录保留。
 - 用户已确认：Ubuntu 22.04.5 LTS、A100 80 GB + V100 32 GB、约 629 GB 主存；当前仅使用 A100。
 - GitHub Fork：`https://github.com/RoyIronGrey/MARS_preview.git`；准备分支已上传，服务器已克隆。源码编译、扩展导入和 `NonNvmlCudaPlatform` 运行检查均已成功。
-- [A100_LOCAL_MODEL.md](A100_LOCAL_MODEL.md) 已记录实际生成结果和后续任务资产/CPU 拓扑检查；当前转向少量多轮工作流，不重复编译或单请求测试。
+- [A100_LOCAL_MODEL.md](A100_LOCAL_MODEL.md) 已记录实际生成结果；任务资产和 CPU 拓扑也已核对，当前按 [A100_WORKFLOW_SMOKE.md](A100_WORKFLOW_SMOKE.md) 验证自包含的多轮文件工具工作流。
 
 ## 公用服务器的 NVML 错误
 

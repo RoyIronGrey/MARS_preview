@@ -69,6 +69,8 @@ Hugging Face/Transformers 离线模式只作用于本次进程；不下载权重
 
 ## 下一步：少量多轮工作流
 
+服务器已返回下述检查结果：前 5 项有 7 个缺失路径；CPU 为 40 物理核/80 逻辑 CPU，`0/40` 等成对共享物理核。当前直接转到 [自包含多轮检查](A100_WORKFLOW_SMOKE.md)，无需重复这些准备命令。
+
 使用仓库的 `experiments/replay/vllm_tool_baseline` 任务驱动器验证 GPU → CPU 工具 → GPU 的多轮路径。先核对任务所需本地资产和 CPU 拓扑，再确定短上下文任务子集、互不重叠的 CPU 绑定和固定的 FCFS/MARS 运行配置。
 
 服务器在仓库根目录执行以下准备检查，无需加载模型：
