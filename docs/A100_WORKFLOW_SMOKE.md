@@ -1,6 +1,28 @@
 # A100 上的最小多轮工具工作流
 
-更新日期：2026-12-13。Qwen2.5-7B 单请求已通过；本页准备任务驱动器的多轮功能检查，服务器实际运行结果待确认。
+更新日期：2026-12-13。Qwen2.5-7B 单请求和 FCFS/MARS 单工作流工具往返均已在服务器通过。下一步保持配置，依次验证 2、4 个工作流。
+
+## 单工作流实测：两种策略均通过
+
+用户提供了完整目录，执行源码均为 `b46e0aa00fb5c6516277d4fc5c269ae7b77f2e9b`。本机重新运行结果验证器，核对真实 trace、答案文件和任务 SHA-256，结果与服务器的 `validation.json` 一致。
+
+| 项目 | FCFS | MARS |
+| --- | --- | --- |
+| 运行目录编号 | `1797124918282119388-fcfs-n1` | `1797125001805972115-mars-n1` |
+| `functional_ok` / 驱动器返回码 | `true` / 0 | `true` / 0 |
+| 动作序列 | read_file → write_file → final | read_file → write_file → final |
+| 答案标记核对 | 通过 | 通过 |
+| 工作流端到端时延 | 1.999713 秒 | 2.020951 秒 |
+| 工具执行累计时长 | 3.061 毫秒 | 3.007 毫秒 |
+| 工具等待累计时长 | 4.344 毫秒 | 2.430 毫秒 |
+| 各轮缓存命中 token 数 | 0、288、768 | 0、288、752 |
+| `mars_admit` 事件数 | 0 | 1 |
+
+两次任务文件 SHA-256 均为 `2e2e2fe43f968c94b974982d951e6a3281b16cd9749186ac81b113b5716c78ce`。`events.jsonl` 确认调度进程 affinity 为 `0-3`，文件工具 worker 分别绑定 CPU 4、5。MARS 的实际准入事件为 `selection_mode: low_pressure_fcfs`，符合其低压力分支；没有触发压力驱动的窗口收缩或 KV 争用。后续两轮均出现缓存命中，工具结束后能继续推理。
+
+每轮 GPU trace 的 `finish_reason: abort` 来自驱动器在检测到完整 JSON 后主动停止剩余生成；两项工作流最终均到达 `final`，`error` 为 null。NVML、缺少 FlashInfer、eager graph 和退出阶段 NCCL 警告没有阻断这两次功能检查。
+
+这里每种策略只有一个样本，文件工具很轻；约 21 毫秒的端到端差异不能用来判断调度优劣。相同任务文件也不意味着后续 prompt 的 token 完全相同：工具返回中包含时间戳、随机 task ID 和 PID 等动态元数据，例如第二轮 prompt 为 729/725 token。后续正式性能比较需要控制输入差异、负载、重复次数和共享服务器干扰。本次权重加载均约 25 秒，与之前约 146 秒的记录不同，不能据此归因调度策略。
 
 ## 已核对的任务资产和 CPU
 
@@ -48,6 +70,25 @@ CUDA_VISIBLE_DEVICES=0 python experiments/scripts/run_a100_workflow_smoke.py \
 
 去掉 `--run` 只打印计划，不加载模型、初始化 GPU 或生成文件。两项均通过后再分别加 `--requests 2`、`--requests 4` 逐步检查并发，不同时运行两种策略。
 
+上述 n=1 已通过，当前可直接运行以下四项检查，顺序为 n=2 FCFS/MARS、n=4 FCFS/MARS。子 shell 中的 `set -e` 使任意失败停止本批，不退出交互式终端；仍使用现有脚本，无需重新编译。
+
+```bash
+(
+  set -e
+  cd /home/yunzhen/complexity_analysis/Agent_Scheduling/MARS
+  conda activate mars-a100
+  for n in 2 4; do
+    for policy in fcfs mars; do
+      CUDA_VISIBLE_DEVICES=0 python experiments/scripts/run_a100_workflow_smoke.py \
+        --model /data_priv/yunzhen/models/qwen2.5-7b-instruct \
+        --requests "$n" --policy "$policy" --run
+    done
+  done
+)
+```
+
+每项检查独立加载模型并写入新目录；成功要求所有请求均完成真实文件工具往返并核对标记。四项通过后才进入较真实、具有可测 CPU/GPU 压力的任务选择和性能设计。
+
 每次写入独立的 `outputs/a100-workflow-smoke/<唯一编号>-<策略>-n<请求数>/`：
 
 - `validation.json`：源码提交、任务 SHA-256、设备/模型、完整命令、`functional_ok`、逐任务结果或错误。
@@ -57,4 +98,4 @@ CUDA_VISIBLE_DEVICES=0 python experiments/scripts/run_a100_workflow_smoke.py \
 
 成功须为脚本返回 0 且 `functional_ok: true`，每项任务 `marker_matches: true`。若失败，提供 `validation.json` 和 `driver.log`，保留工作目录。先前单请求测试与这份新检查使用不同输出文件，不覆盖先前成功证据。
 
-单工作流和短文件工具不必产生调度收益。本机只能验证 CPU 工具和结果检查逻辑，实际 A100/MARS 多轮结果待服务器执行；通过后再选择资产完整的真实任务，测量工具等待、GPU 等待、前缀复用、失败率及完整工作流延迟。
+单工作流实测已通过；2/4 工作流的并发结果仍待服务器执行。本机没有执行 GPU 推理，结果依据用户提供的原始文件和离线复核。通过后再选择资产完整的真实任务，测量工具等待、GPU 等待、前缀复用、失败率及完整工作流延迟。

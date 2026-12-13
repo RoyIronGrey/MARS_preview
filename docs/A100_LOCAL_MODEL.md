@@ -21,7 +21,7 @@
 
 NVML 警告仍然存在，但此次 CUDA runtime 发现、权重加载和实际生成均成功。缺少 FlashInfer 时使用 PyTorch 采样；eager 模式关闭 CUDA graph，相关提示与测试配置一致。请求完成后的 signal 15 日志表示 EngineCore 进入退出流程；NCCL 的 `destroy_process_group()` 提示是清理阶段警告，不改变此次生成已成功的结论，但不能仅凭该日志声称所有资源已经释放。
 
-这次只运行了 FCFS 单请求，`max_num_seqs=1`。日志的 `171.22x` 是由 KV 容量推算的数值，不是实测并发数或吞吐。146 秒是冷启动加载时间，不能作为单请求推理延迟。Agent 工具执行、MARS 调度和性能比较尚待验证。
+这次只运行了 FCFS 单请求，`max_num_seqs=1`。日志的 `171.22x` 是由 KV 容量推算的数值，不是实测并发数或吞吐。146 秒是冷启动加载时间，不能作为单请求推理延迟。后续 FCFS/MARS 的最小工具工作流也已通过，见 [多轮记录](A100_WORKFLOW_SMOKE.md)；并发、原生 Agent 前端和性能比较仍待验证。
 
 ## 从已有项目找到的路径
 
