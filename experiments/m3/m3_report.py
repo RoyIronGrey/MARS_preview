@@ -102,7 +102,7 @@ def summarize(out, plan, history, delay, noise):
             def q95(scene):
                 xs = sorted(x['abs_j_diff_s'] for x in blocks if x['scenario']==scene)
                 return xs[math.ceil(len(xs)*.95)-1]
-            summary['noise95_s'] = {s:q95(s) for s in CELLS}
+            summary['noise95_s'] = {s:q95(s) for s in dict.fromkeys(p['scenario'] for p in plan)}
     else:
         estimates = effects(blocks,noise,delay)
         summary['results'] = {r['scenario']:r['result'] for r in estimates}

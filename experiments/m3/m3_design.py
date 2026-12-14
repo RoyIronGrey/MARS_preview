@@ -111,20 +111,21 @@ def capacity(kv, cal, busy, active=2):
     if not (size>0 and 0<=free<=total and total>1):
         raise ValueError(f'Invalid KV stats: {kv}')
     budget = max(0, free-math.ceil(total*(1-KV_TARGET)))
-    lengths = [gpu.OUTPUT,gpu.OUTPUT,cal['n_tokens']] + ([cal['bg_tokens']]*gpu.SLOTS if busy else [])
+    count = cal.get('background_count',gpu.SLOTS) if busy else 0
+    lengths = [gpu.OUTPUT,gpu.OUTPUT,cal['n_tokens']] + [cal['bg_tokens']]*count
     need = sum(math.ceil((gpu.PROMPT+n)/size) for n in lengths)
     reason = 'window' if active>=WINDOW else 'kv' if budget<need else ''
     return dict(block_size=size,total=total,free=free,budget=budget,required=need,
                 slots=WINDOW-active,blocked=reason)
 
 
-def bounds(samples):
+def bounds(samples,background_count=gpu.SLOTS):
     # Calibrate only on pre-admission measurements, never on the sign of D.
     out = {}
     for load, rows in samples.items():
         if len(rows)<3:
             raise ValueError('Insufficient snapshot calibration')
-        n = gpu.SLOTS if load=='busy' else 0
+        n = background_count if load=='busy' else 0
         if any(r['waiting'] or r['running']!=n or len(r['served'])!=n or r['blocked']
                or (n and min(r['served'])<BUSY_PROGRESS) for r in rows):
             raise ValueError('Expected all background streams active at zero and N eligible')
@@ -170,7 +171,9 @@ def evaluate(row, ref, cal):
     if (t['A']['sha']!=cal['tool_hashes']['A'] or t['B']['sha']!=ref['base']['syntax_sha']
             or t['C']['sha']!=cal['c_hashes'][scene]):
         raise ValueError('M2 tool signature mismatch')
-    if [x['prompt_hash'] for x in [req['A'],req['B'],*bg]] != ref['prompts'][load]:
+    expected = cal.get('background_count',gpu.SLOTS) if busy else 0
+    if (len(bg)!=expected or
+            [x['prompt_hash'] for x in [req['A'],req['B'],*bg]] != ref['prompts'][load][:2+expected]):
         raise ValueError('M2 prompts or background set changed')
     if n['prompt_hash'] != hashlib.sha256(str(gpu.tokens('N',N_EVIDENCE)).encode()).hexdigest():
         raise ValueError('N prompt changed')

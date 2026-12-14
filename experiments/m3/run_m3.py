@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from m3_design import (BUSY_PROGRESS,DEFAULT_REF,HERE,SMOKE,TRACE,delay_seconds,evaluate,fingerprint,
                        gpu,interval_ticks,read,reference,report,save_json,schedule)
 from m3_report import completed,groups,load_history,pack,summarize
-from m3_trial import Observer,calibrate_state,execute
+from m3_trial import Observer,background,calibrate_state,execute
 from run_m2 import ambient,inputs,measure,w
 
 STAGES = ('pilot','noise','full')
@@ -55,7 +55,7 @@ def locked(path,data):
         save_json(path,data)
 
 
-async def run_stage(root,stage,plan,config,ref,cal,observer,session,retries):
+async def run_stage(root,stage,plan,config,ref,cal,observer,session,retries,experiment=None):
     out = root/stage
     out.mkdir(exist_ok=True)
     report.write_csv(out/'schedule.csv',plan)
@@ -83,7 +83,8 @@ async def run_stage(root,stage,plan,config,ref,cal,observer,session,retries):
                           f"attempt {attempt_no+1} [{len(done)}/{len(groups(plan))} blocks]",flush=True)
                     try:
                         await execute(folder,config,row,cal,observer)
-                        metrics,errors = evaluate(row,ref,cal)
+                        evaluate_trial = experiment.evaluate if experiment else evaluate
+                        metrics,errors = evaluate_trial(row,ref,cal)
                         row.update(metrics=metrics,status='invalid' if errors else 'ok',
                                    reason='|'.join(errors))
                         bad.extend(errors)
@@ -107,19 +108,20 @@ async def run_stage(root,stage,plan,config,ref,cal,observer,session,retries):
             else:
                 raise RuntimeError(f'{key}: retry limit reached. Check attempts.csv, then --resume.')
     finally:
-        summary = summarize(out,plan,history,cal['delay_s'],noise)
+        summarize_stage = experiment.summarize if experiment else summarize
+        summary = summarize_stage(out,plan,history,cal['delay_s'],noise)
         pack(root)
     if not summary['passed']:
         raise RuntimeError(f'{stage} incomplete')
 
 
-async def run(root,config,ref,settings,stages,retries):
+async def run(root,config,ref,settings,stages,retries,experiment=None):
     engine = None
     state = root/'frozen.json'
     session = str(time.time_ns())
     try:
         for stage in stages:
-            plan = schedule(stage)
+            plan = experiment.schedule(stage) if experiment else schedule(stage)
             history = load_history(root/stage/'runs.jsonl')
             done = completed(plan,history)
             if history and not state.exists():
@@ -142,10 +144,10 @@ async def run(root,config,ref,settings,stages,retries):
                         save_json(state,cal)
                     else:
                         # Repeat a background warm-up before resuming a frozen session.
-                        await engine.background(time.monotonic()+gpu.LEAD,cal['bg_tokens'])
+                        await background(engine,time.monotonic()+gpu.LEAD,cal)
                     save_json(root/f'warm-{session}.json',warm)
             await run_stage(root,stage,plan,config,ref,cal,observer if engine else None,
-                            session,retries)
+                            session,retries,experiment)
     finally:
         if engine:
             engine.close()

@@ -14,6 +14,17 @@ async def until(target):
         await asyncio.sleep(remaining)
 
 
+async def background(engine,origin,cal):
+    """The number of pressure requests is independent of the engine's slot limit."""
+    count = cal.get('background_count',gpu.SLOTS)
+    if count == gpu.SLOTS:
+        return await engine.background(origin,cal['bg_tokens'])
+    if not 1 <= count < gpu.SLOTS:
+        raise ValueError('Invalid background concurrency')
+    return await asyncio.gather(*(engine.request(f'bg{i}','constant',origin,cal['bg_tokens'])
+                                  for i in range(count)))
+
+
 class Observer:
     """Count delivered tokens and observe V1 queue stats without changing scheduling."""
     def __init__(self, engine):
@@ -32,13 +43,23 @@ class Observer:
                     self.queue = (stats.num_running_reqs,stats.num_waiting_reqs)
                     self.usage = stats.kv_cache_usage
                     self.last_stats = monotonic()
-                if len(self.tokens)==gpu.SLOTS and min(self.tokens.values())>=BUSY_PROGRESS:
+                if len(self.tokens)==self.background_count and min(self.tokens.values())>=BUSY_PROGRESS:
                     self.ready.set()
+            elif self.trace_zero is not None and value.scheduler_stats is not None:
+                stats = value.scheduler_stats
+                if stats.num_running_reqs==gpu.SLOTS and stats.num_waiting_reqs>0:
+                    # EngineCore timestamps share the request events' monotonic clock.
+                    active = [m.request_id for m in value.outputs if m.new_token_ids]
+                    self.full_frames.append((value.timestamp-self.trace_zero,
+                                             stats.num_waiting_reqs,active))
             return value
         # AsyncLLM calls this instance method on every output, even after warm-up.
         self.core.get_output_async = observed
 
     def reset(self):
+        self.trace_zero = None
+        self.full_frames = []
+        self.background_count = gpu.SLOTS
         self.tokens = Counter()
         self.queue = None
         self.usage = self.last_stats = None
@@ -49,6 +70,7 @@ class Observer:
         # No unfinished roots from preceding trials. Check total capacity before
         # launching any new work. Later account for the live busy KV occupancy.
         self.reset()
+        self.background_count = cal.get('background_count',gpu.SLOTS)
         self.idle = await self.core.call_utility_async('get_kv_cache_stats')
         if not self.idle or 'error' in self.idle:
             raise RuntimeError(f'No engine KV stats: {self.idle}')
@@ -57,7 +79,7 @@ class Observer:
         if not busy:
             return monotonic()+.08, None, None
         origin = monotonic()
-        bg = tasks.create_task(self.engine.background(origin,cal['bg_tokens']))
+        bg = tasks.create_task(background(self.engine,origin,cal))
         async with asyncio.timeout(5):
             await self.ready.wait()
         # Give the three already prepared workers time to receive their barrier.
@@ -68,6 +90,8 @@ class Observer:
         await until(zero)
         taken = monotonic()-zero
         self.watching = False
+        if cal.get('trace_contention'):
+            self.trace_zero = zero
         served = [v for k,v in sorted(self.tokens.items(),key=lambda kv:kv[0].rsplit('-',1)[-1])]
         running,waiting = self.queue or (0,0)
         kv = self.idle.copy()
@@ -100,7 +124,8 @@ async def calibrate_state(observer,cal):
                 shot['lead_s'] = zero-origin if busy else None
             measurements[load].append(shot)
             print('State calibration',load,shot,flush=True)
-    return dict(measurements=measurements,bounds=bounds(measurements))
+    return dict(measurements=measurements,
+                bounds=bounds(measurements,cal.get('background_count',gpu.SLOTS)))
 
 
 async def admit(observer, cal, zero, busy, gate, log):
@@ -171,6 +196,9 @@ async def execute(path, cfg, row, cal, observer):
                 if await p.wait():
                     raise RuntimeError(f'Tool worker exit {p.returncode}')
             tools = {r:t.result() for r,t in events.items()}
+            if cal.get('trace_contention'):
+                observer.trace_zero = None
+                row['full_frames'] = observer.full_frames
             offsets = [t['start'] for t in tools.values()]
             row.update(zero=zero,tools=tools,skew_s=max(offsets)-min(offsets),
                        max_offset_s=max(map(abs,offsets)),
