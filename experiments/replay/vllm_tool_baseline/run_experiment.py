@@ -2019,6 +2019,7 @@ async def main_async(args: argparse.Namespace) -> None:
             seq: int
 
         mars_backlog: dict[int, _MarsQueuedReq] = {}
+        trace_m3_evaluations = os.environ.get("MARS_M3_TRACE_EVAL") == "1"
         mars_seq = 0
         mars_kv_cached: Optional[dict[str, Any]] = None
         mars_kv_cached_mono = 0.0
@@ -2370,6 +2371,14 @@ async def main_async(args: argparse.Namespace) -> None:
                 active_limit = int(mars_active_pool_size)
 
             slots = max(0, int(active_limit) - int(len(pending)))
+            if trace_m3_evaluations:
+                # Sample a non-empty decision tick before launching anything.
+                events.write({
+                    "ts": now_s(), "event": "mars_m3_eval",
+                    "mono_ns": time.monotonic_ns(), "slots": slots,
+                    "backlog": backlog_total, "budget_blocks": budget_blocks,
+                    "active_limit": active_limit,
+                })
             if slots <= 0:
                 return
             tail_soft_start = False
