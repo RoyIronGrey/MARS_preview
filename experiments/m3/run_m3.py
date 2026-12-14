@@ -11,7 +11,7 @@ import time
 import traceback
 from types import SimpleNamespace
 
-from m3_design import (DEFAULT_REF,HERE,SMOKE,TRACE,delay_seconds,evaluate,fingerprint,
+from m3_design import (BUSY_PROGRESS,DEFAULT_REF,HERE,SMOKE,TRACE,delay_seconds,evaluate,fingerprint,
                        gpu,interval_ticks,read,reference,report,save_json,schedule)
 from m3_report import completed,groups,load_history,pack,summarize
 from m3_trial import Observer,calibrate_state,execute
@@ -87,6 +87,8 @@ async def run_stage(root,stage,plan,config,ref,cal,observer,session,retries):
                         row.update(metrics=metrics,status='invalid' if errors else 'ok',
                                    reason='|'.join(errors))
                         bad.extend(errors)
+                        if any(e.startswith('initial_state.') for e in errors):
+                            print('Snapshot:',row['admission']['initial'],flush=True)
                         print(f"  {row['status']} J={metrics['j_s']:.4f}s "
                               f"N admitted={metrics['admit_s']:.6f}s {row['reason']}",flush=True)
                     except BaseException as exc:
@@ -155,7 +157,7 @@ def main():
                         help='Run through this stage, including unfinished prerequisites')
     parser.add_argument('--interval',choices=('main','half','double','stress'),default='main')
     parser.add_argument('--reference',type=Path,default=DEFAULT_REF)
-    parser.add_argument('--batch',default='v1')
+    parser.add_argument('--batch',default='v2')
     parser.add_argument('--n-tokens',type=int,default=339)
     parser.add_argument('--retries',type=int,default=2,help='Extra whole-block attempts per invocation')
     parser.add_argument('--resume',action='store_true')
@@ -217,7 +219,8 @@ def main():
         if timing['median_s']<.01 and args.interval=='main':
             print('Near-zero admission interval (<10 ms). Run --interval stress separately.',
                   flush=True)
-        settings = dict(ref['cal'],delay_s=delay,interval=args.interval,n_tokens=args.n_tokens)
+        settings = dict(ref['cal'],delay_s=delay,interval=args.interval,n_tokens=args.n_tokens,
+                        busy_min_tokens=BUSY_PROGRESS)
         src = root/'inputs'
         w.prepare(src,[base['compiler']],256)
         config = dict(base,src=str(src),sources=sources)

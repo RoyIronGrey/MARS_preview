@@ -23,6 +23,8 @@ SMOKE = HERE.parent / 'scripts/run_a100_workflow_smoke.py'
 DEFAULT_REF = gpu.ROOT / 'outputs/m2-controls/matrix-v1-summary.tar.gz'
 WINDOW = 4
 KV_TARGET = .90
+# Freeze the slowest stream's progress from the v1 pilot median [7,6,6,6].
+BUSY_PROGRESS = 6
 N_EVIDENCE = 'm3-frozen-v1'
 
 
@@ -124,28 +126,38 @@ def bounds(samples):
             raise ValueError('Insufficient snapshot calibration')
         n = gpu.SLOTS if load=='busy' else 0
         if any(r['waiting'] or r['running']!=n or len(r['served'])!=n or r['blocked']
-               or (n and min(r['served'])<=0) for r in rows):
+               or (n and min(r['served'])<BUSY_PROGRESS) for r in rows):
             raise ValueError('Expected all background streams active at zero and N eligible')
         def band(values, floor):
             center = median(values)
             return [center,max(floor,max(abs(x-center) for x in values)+1)]
         if len({(r['total'],r['block_size']) for r in rows})!=1:
             raise ValueError('KV capacity changed during calibration')
-        out[load] = dict(served=[band([r['served'][i] for r in rows],2) for i in range(n)],
+        served = [band([r['served'][i] for r in rows],2) for i in range(n)]
+        if any(width>2 for _,width in served):
+            raise ValueError('Unstable background progress during calibration. Retry in a quieter window.')
+        out[load] = dict(served=served,
                          used=band([r['total']-r['free'] for r in rows],max(1,n)),
                          total=rows[0]['total'],block_size=rows[0]['block_size'])
     return out
 
 
-def mismatch(snap, limit):
+def snapshot_errors(snap, limit):
     def outside(value, band):
         return abs(value-band[0])>band[1]
-    if (snap['blocked'] or snap['waiting'] or snap['running']!=len(limit['served'])
-            or len(snap['served'])!=len(limit['served']) or snap['taken_s']>.05):
-        return True
-    return (snap['block_size']!=limit['block_size'] or snap['total']!=limit['total']
-            or outside(snap['total']-snap['free'],limit['used'])
-            or any(x<=0 or outside(x,b) for x,b in zip(snap['served'],limit['served'])))
+    count = len(limit['served'])
+    checks = dict(capacity=bool(snap['blocked']), waiting=bool(snap['waiting']),
+                  running=snap['running']!=count, streams=len(snap['served'])!=count,
+                  taken=snap['taken_s']>.05, block_size=snap['block_size']!=limit['block_size'],
+                  kv_total=snap['total']!=limit['total'],
+                  kv_used=outside(snap['total']-snap['free'],limit['used']),
+                  served=any(x<BUSY_PROGRESS or outside(x,b)
+                             for x,b in zip(snap['served'],limit['served'])))
+    return [k for k,bad in checks.items() if bad]
+
+
+def mismatch(snap, limit):
+    return bool(snapshot_errors(snap,limit))
 
 
 def evaluate(row, ref, cal):
@@ -167,13 +179,12 @@ def evaluate(row, ref, cal):
         if x['input_tokens']!=gpu.PROMPT or x['output_tokens']!=length or x['cached']!=0:
             raise ValueError('Token or cache mismatch')
     bad = []
-    if mismatch(gate['initial'],cal['bounds'][load]):
-        bad.append('initial_state')
+    bad.extend('initial_state.'+key for key in snapshot_errors(gate['initial'],cal['bounds'][load]))
     if row['skew_s']>.05 or row['max_offset_s']>.05:
         bad.append('tool_start')
     if abs(c-cal[scene])>.03*cal[scene]:
         bad.append('C_drift')
-    if busy and any(abs(x['submit']+gpu.LEAD)>.05 or x['scheduled']>0 or
+    if busy and any(x['submit']>=0 or x['first_token']>0 or x['scheduled']>0 or
                     x['last_token']<cal['A2'] for x in bg):
         bad.append('background')
     for r,ready in [('A',max(a,c)),('B',b),('N',gate['admitted'])]:
@@ -186,7 +197,8 @@ def evaluate(row, ref, cal):
         bad.append('admission')
     ab = req['A']['done']+req['B']['done']
     other = sum(x['done'] for x in bg)
-    metrics = dict(j_s=ab+n['done']+other,ab_s=ab,bg_s=other,n_s=n['done'],
+    metrics = dict(bg_lead_s=-min(x['submit'] for x in bg) if bg else None,
+                   j_s=ab+n['done']+other,ab_s=ab,bg_s=other,n_s=n['done'],
                    makespan_s=max(x['done'] for x in [*req.values(),*bg]),
                    a_s=a,b_s=b,c_s=c,ready_s=max(a,c)+b,eligible_s=gate['eligible'],
                    planned_s=planned,admit_s=gate['admitted'],n_submit_s=n['submit'],

@@ -5,7 +5,7 @@ import os
 import signal
 from time import monotonic
 
-from m3_design import N_EVIDENCE, bounds, capacity, gpu
+from m3_design import BUSY_PROGRESS, N_EVIDENCE, bounds, capacity, gpu
 from trial import collect, masks, worker
 
 
@@ -30,6 +30,10 @@ class Observer:
                 stats = value.scheduler_stats
                 if stats is not None:
                     self.queue = (stats.num_running_reqs,stats.num_waiting_reqs)
+                    self.usage = stats.kv_cache_usage
+                    self.last_stats = monotonic()
+                if len(self.tokens)==gpu.SLOTS and min(self.tokens.values())>=BUSY_PROGRESS:
+                    self.ready.set()
             return value
         # AsyncLLM calls this instance method on every output, even after warm-up.
         self.core.get_output_async = observed
@@ -37,7 +41,28 @@ class Observer:
     def reset(self):
         self.tokens = Counter()
         self.queue = None
+        self.usage = self.last_stats = None
+        self.ready = asyncio.Event()
         self.watching = True
+
+    async def begin(self, tasks, busy, cal):
+        # No unfinished roots from preceding trials. Check total capacity before
+        # launching any new work. Later account for the live busy KV occupancy.
+        self.reset()
+        self.idle = await self.core.call_utility_async('get_kv_cache_stats')
+        if not self.idle or 'error' in self.idle:
+            raise RuntimeError(f'No engine KV stats: {self.idle}')
+        if capacity(self.idle,cal,busy)['blocked']:
+            raise RuntimeError('Insufficient idle KV headroom for M3')
+        if not busy:
+            return monotonic()+.08, None, None
+        origin = monotonic()
+        bg = tasks.create_task(self.engine.background(origin,cal['bg_tokens']))
+        async with asyncio.timeout(5):
+            await self.ready.wait()
+        # Give the three already prepared workers time to receive their barrier.
+        # Background work before this new zero must not enter the cost function.
+        return monotonic()+.010, bg, origin
 
     async def snapshot(self, zero, busy, cal):
         await until(zero)
@@ -45,12 +70,23 @@ class Observer:
         self.watching = False
         served = [v for k,v in sorted(self.tokens.items(),key=lambda kv:kv[0].rsplit('-',1)[-1])]
         running,waiting = self.queue or (0,0)
-        kv = await self.core.call_utility_async('get_kv_cache_stats')
-        if not kv or 'error' in kv:
-            raise RuntimeError(f'No engine KV stats: {kv}')
-        return dict(capacity(kv,cal,busy),taken_s=taken,kv_read_s=monotonic()-zero,
+        kv = self.idle.copy()
+        if busy:
+            # V1 BlockPool.get_usage() excludes the null block from the denominator.
+            if self.usage is None or not 0<=self.usage<=1:
+                raise RuntimeError('Missing or invalid MARS scheduler KV usage')
+            kv['num_free_blocks'] = round((1-self.usage)*(kv['num_gpu_blocks']-1))
+        return dict(capacity(kv,cal,busy),taken_s=taken,
+                    kv_source='scheduler' if busy else 'idle',
+                    stats_s=self.last_stats-zero if self.last_stats is not None else None,
                     running=running,waiting=waiting,served=served,
                     remaining=[cal['bg_tokens']-x for x in served])
+
+
+def relative_background(results, origin, zero):
+    """Shift absolute event offsets only. Service, latency and queue are durations."""
+    fields = ('submit','queued','scheduled','first_token','last_token','done')
+    return [dict(r,**{k:r[k]+(origin-zero) for k in fields}) for r in results]
 
 
 async def calibrate_state(observer,cal):
@@ -58,12 +94,10 @@ async def calibrate_state(observer,cal):
     for _ in range(3):
         for load in measurements:
             busy = load=='busy'
-            observer.reset()
-            zero = monotonic()+(gpu.LEAD if busy else .02)
             async with asyncio.TaskGroup() as tasks:
-                if busy:
-                    tasks.create_task(observer.engine.background(zero,cal['bg_tokens']))
+                zero,_,origin = await observer.begin(tasks,busy,cal)
                 shot = await observer.snapshot(zero,busy,cal)
+                shot['lead_s'] = zero-origin if busy else None
             measurements[load].append(shot)
             print('State calibration',load,shot,flush=True)
     return dict(measurements=measurements,bounds=bounds(measurements))
@@ -112,11 +146,10 @@ async def execute(path, cfg, row, cal, observer):
                             syntax_sha=cfg['syntax_sha'],sources=cfg['sources'] if role=='B' else [],
                             steps=cal['c_steps'][phase] if role=='C' else cfg['steps'])
                 workers[role] = await worker(path/role,spec,procs)
-            observer.reset()
-            zero = monotonic() + (gpu.LEAD if busy else .08)
-            for p in procs:
-                p.stdin.write(f'{zero}\n'.encode())
-                p.stdin.close()
+            async def collect_tool(role,proc):
+                # Keep the first synchronous /proc scan out of N's release path.
+                await until(zero+.050)
+                return await collect(proc,affinity[role],zero)
 
             async def continuation(role):
                 await events[role]
@@ -126,9 +159,12 @@ async def execute(path, cfg, row, cal, observer):
 
             async with asyncio.TaskGroup() as tasks:
                 launch = tasks.create_task
-                bg = launch(engine.background(zero,cal['bg_tokens'])) if busy else None
+                zero,bg,origin = await observer.begin(tasks,busy,cal)
+                for p in procs:
+                    p.stdin.write(f'{zero}\n'.encode())
+                    p.stdin.close()
                 n = launch(admit(observer,cal,zero,busy,row['gate'],row['admission']))
-                events = {r:launch(collect(p,affinity[r],zero)) for r,p in workers.items()}
+                events = {r:launch(collect_tool(r,p)) for r,p in workers.items()}
                 queries = {r:launch(continuation(r)) for r in 'AB'}
                 queries['N'] = n
             for p in procs:
@@ -139,7 +175,7 @@ async def execute(path, cfg, row, cal, observer):
             row.update(zero=zero,tools=tools,skew_s=max(offsets)-min(offsets),
                        max_offset_s=max(map(abs,offsets)),
                        gpu={r:t.result() for r,t in queries.items()},
-                       background=bg.result() if bg else [])
+                       background=relative_background(bg.result(),origin,zero) if bg else [])
     finally:
         for p in procs:
             if p.returncode is None:

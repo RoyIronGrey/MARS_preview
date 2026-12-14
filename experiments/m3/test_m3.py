@@ -51,7 +51,7 @@ async def simulated(folder,cfg,r,cal,observer):
              gpu={'A':request(max(a,c),12+int(delayed)*3*int(a==5),'A'),
                   'B':request(b,5+int(b<2),'B'),
                   'N':request(admitted,11+admitted,token_hash,339)},
-             background=[request(-.25,9,'bg',339)]*4 if load=='busy' else [])
+             background=[dict(request(-.34,9,'bg',339),first_token=-.19)]*4 if load=='busy' else [])
 
 
 class Tests(unittest.TestCase):
@@ -83,8 +83,8 @@ class Tests(unittest.TestCase):
 
         class FakeObserver:
             engine = Engine()
-            def reset(self):
-                pass
+            async def begin(self,tasks,busy,cal):
+                return monotonic()+.01,None,None
             async def snapshot(self,zero,busy,cal):
                 await trial.until(zero)
                 return snapshot(False)
@@ -128,7 +128,8 @@ class Tests(unittest.TestCase):
             async def get_output_async(self):
                 return SimpleNamespace(outputs=[SimpleNamespace(request_id='bg'+str(i),
                     new_token_ids=[0]*7) for i in range(4)],
-                    scheduler_stats=SimpleNamespace(num_running_reqs=4,num_waiting_reqs=0))
+                    scheduler_stats=SimpleNamespace(num_running_reqs=4,num_waiting_reqs=0,
+                                                    kv_cache_usage=68/9999))
             async def call_utility_async(self,name):
                 return dict(block_size=16,num_gpu_blocks=10000,num_free_blocks=9931)
         async def check():
@@ -137,6 +138,7 @@ class Tests(unittest.TestCase):
                 return monotonic()-zero
             observer = trial.Observer(SimpleNamespace(llm=SimpleNamespace(engine_core=core),
                                                       request=request))
+            observer.idle = await core.call_utility_async('get_kv_cache_stats')
             await core.get_output_async()
             log = {}
             result = await trial.admit(observer,dict(settings(),delay_s=.01),
@@ -147,6 +149,58 @@ class Tests(unittest.TestCase):
             log['initial']['served'][1] = 20
             self.assertTrue(d.mismatch(log['initial'],settings()['bounds']['busy']))
         asyncio.run(check())
+
+    def test_busy_progress_barrier(self):
+        # The v1 failure state can never trigger the new barrier. KV and token
+        # samples at release must belong to the same scheduler update.
+        class Core:
+            def __init__(self):
+                self.reads = 0
+            async def get_output_async(self):
+                return self.output
+            async def call_utility_async(self,name):
+                self.reads += 1
+                return dict(block_size=16,num_gpu_blocks=19588,num_free_blocks=19587)
+
+        async def check():
+            core = Core()
+            async def background(zero,length):
+                for increments in ([4,3,3,3],[3,3,3,3]):
+                    core.output = SimpleNamespace(
+                        outputs=[SimpleNamespace(request_id=f'm2-{i}-bg{i}',new_token_ids=[0]*x)
+                                 for i,x in enumerate(increments)],
+                        scheduler_stats=SimpleNamespace(num_running_reqs=4,num_waiting_reqs=0,
+                                                       kv_cache_usage=1-19519/19587))
+                    await core.get_output_async()
+                    if increments[0]==4:
+                        self.assertFalse(observer.ready.is_set())
+                        await asyncio.sleep(.002)
+                return []
+            observer = trial.Observer(SimpleNamespace(llm=SimpleNamespace(engine_core=core),
+                                                      background=background))
+            async with asyncio.TaskGroup() as tasks:
+                zero,_,origin = await observer.begin(tasks,True,settings())
+                self.assertLess(origin,zero)
+                shot = await observer.snapshot(zero,True,settings())
+            self.assertEqual(core.reads,1)
+            self.assertEqual(shot['served'],[7,6,6,6])
+            self.assertEqual(shot['total']-shot['free'],69)
+            limits = dict(used=[69,4],served=[[7,2],[6,2],[6,2],[6,2]],total=19588,block_size=16)
+            self.assertFalse(d.mismatch(shot,limits))
+            self.assertEqual(d.snapshot_errors(dict(shot,served=[4,3,3,3]),limits),['served'])
+            self.assertEqual(d.snapshot_errors(dict(shot,free=19500),limits),['kv_used'])
+            observer.reset()
+            self.assertFalse(observer.ready.is_set())
+        asyncio.run(check())
+
+    def test_background_clock(self):
+        request = dict(submit=.01,queued=.02,scheduled=.03,first_token=.10,
+                       last_token=9.4,done=9.41,queue_s=.01,latency_s=9.4)
+        shifted, = trial.relative_background([request],100,100.35)
+        self.assertAlmostEqual(shifted['submit'],-.34)
+        self.assertAlmostEqual(shifted['done'],9.06)
+        self.assertEqual(shifted['latency_s'],9.4)
+        self.assertEqual(shifted['queue_s'],.01)
 
     def test_metric(self):
         cal = settings()
