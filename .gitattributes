@@ -1,3 +1,4 @@
+experiments/scripts/mars_nvml.sh text eol=lf
 benchmark/hybrid_workloads/*.jsonl filter=lfs diff=lfs merge=lfs -text
 benchmark/GitTaskBench/code_base/TransparentBackground/samples/*.mp4 filter=lfs diff=lfs merge=lfs -text
 benchmark/GitTaskBench/code_base/TransparentBackground/figures/*.gif filter=lfs diff=lfs merge=lfs -text
