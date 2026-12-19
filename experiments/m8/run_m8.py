@@ -1,0 +1,233 @@
+"""Run from MARS root. Use --plan-only before a large batch."""
+import argparse
+import asyncio
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import random
+import sys
+import time
+import traceback
+
+from runtime8 import HERE,ROOT,gpu,digest,nvml_report,monitor
+import policy
+import repair8
+import report8 as report
+import sandbox8
+import stream8
+
+R_POLICIES = ('S','E','C','G','I','K','J')
+
+
+def chunks(args):
+    if args.stage.startswith('r'):
+        size = 1 if args.stage=='r1' else args.concurrent
+        for offset in range(0,args.limit,size):
+            yield list(range(offset,min(args.limit,offset+size)))
+    else:
+        yield []
+
+
+def plans(args):
+    stage = args.stage
+    labels = {'pilot':['A_now','B_delay','risk'],'train':policy.ACTIONS,'a':policy.BASE,
+              'b':[f'{p}-{e}' for p in ('look','risk','fallback') for e in args.errors],
+              'r1':['S'],'r2':R_POLICIES,'r3':R_POLICIES}[stage]
+    rng = random.Random(args.seed)
+    plan = []
+    for rep in range(args.reps if stage!='r1' else 1):
+        for pattern in (['issue'] if stage.startswith('r') else args.patterns):
+            for indices in chunks(args):
+                block = f"{pattern}-{rep}-{indices[0] if indices else 0}"
+                seed = args.seed+rep*100+{'train':100000,'pilot':200000}.get(stage,0)
+                seed += {'issue':0,'random':1,'fixed':2,'burst':3}[pattern]
+                trace = [] if indices else stream8.trace(seed,args.waves,pattern,args.gap,args.slots)
+                for label in rng.sample(list(labels),len(labels)):
+                    name,_,error = label.partition('-')
+                    plan.append(dict(id=f'{block}-{label}',block=block,label=label,policy=name,
+                                     error=error or 'zero',seed=seed,trace=trace,indices=indices))
+    return plan
+
+
+def arguments(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--stage',required=True,choices=('pilot','train','a','b','c','r1','r2','r3'))
+    p.add_argument('--root',type=Path)
+    p.add_argument('--plan-only',action='store_true')
+    p.add_argument('--resume',action='store_true')
+    p.add_argument('--model',type=Path,default=Path(gpu.MODEL))
+    p.add_argument('--cpu',type=int,choices=(2,4,8),default=4)
+    p.add_argument('--slots',type=int,choices=(2,4,8),default=4)
+    p.add_argument('--waves',type=int,choices=(4,8,16),default=4)
+    p.add_argument('--patterns',nargs='+',choices=('fixed','random','burst'),default=['fixed'])
+    p.add_argument('--gap',type=float,default=7.)
+    p.add_argument('--prior-gap',type=float,default=7.)
+    p.add_argument('--seed',type=int,default=801)
+    p.add_argument('--reps',type=int,default=1)
+    p.add_argument('--depth',type=int,choices=(1,2,4),default=2)
+    p.add_argument('--actions',type=int,choices=(2,4),default=4)
+    p.add_argument('--samples',type=int,default=6)
+    p.add_argument('--errors',nargs='+',choices=list(policy.ERRORS),default=['zero','gap-2','gap+2','combined'])
+    p.add_argument('--source',choices=('a','pilot'),default='a')
+    p.add_argument('--issues',type=Path,default=sandbox8.DEFAULT)
+    p.add_argument('--limit',type=int,default=1)
+    p.add_argument('--concurrent',type=int,choices=(1,2,4),default=1)
+    p.add_argument('--turns',type=int,default=2)
+    p.add_argument('--candidates',type=int,choices=(2,4,10),default=4)
+    p.add_argument('--timeout',type=int,default=3600)
+    p.add_argument('--tool-timeout',type=int,default=45)
+    a = p.parse_args(argv)
+    if not a.root:
+        a.root = ROOT/'outputs'/('m8r' if a.stage.startswith('r') else 'm8')/'v1'
+    a.root = a.root.resolve()
+    if min(a.gap,a.prior_gap,a.reps,a.samples,a.turns,a.limit,a.timeout,a.tool_timeout)<=0 or a.seed<0:
+        p.error('All sizes and times must be positive and seed nonnegative')
+    if any(len(set(xs))!=len(xs) for xs in (a.patterns,a.errors)) or 'zero' not in a.errors:
+        p.error('No duplicates. Include zero in --errors')
+    if a.stage in ('r2','r3') and a.limit%a.concurrent:
+        p.error('Choose --limit divisible by --concurrent')
+    return a
+
+
+def locked(path,obj):
+    obj = json.loads(json.dumps(obj))
+    if path.exists():
+        if digest(json.loads(path.read_text(encoding='utf8')))!=digest(obj):
+            raise ValueError(f'Changed inputs: {path}. Use a fresh --root')
+    else:
+        report.save(path,obj)
+
+
+def reference(root,cases):
+    refs = {}
+    for r in report.history(root/'r1'):
+        if r['status']=='ok':
+            path = root/'r1'/'private'/r['attempt']/'artifacts.json'
+            obj = json.loads(path.read_text(encoding='utf8'))
+            if digest(obj)!=r['artifact_hash']:
+                raise ValueError('Changed capture')
+            refs.update(obj)
+    if set(refs)!={c['id'] for c in cases}:
+        raise ValueError('Complete r1 before r2 under the same --root')
+    return refs
+
+
+async def run(args,plan):
+    import fcntl
+    from types import SimpleNamespace
+    from run_m2 import inputs,measure,w
+    root,stage = args.root,args.stage
+    folder = root/stage
+    root.mkdir(parents=True,exist_ok=True)
+    lock = (root/'.lock').open('a')
+    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    if folder.exists() and not args.resume:
+        raise ValueError('Use --resume or choose a new --root')
+    session = nvml_report()
+    cfg_topology = measure.check_topology([list(range(4+args.cpu))])
+    cfg,sources = inputs(SimpleNamespace(partner='syntax',branch='tool'))
+    cfg.update(tool=list(range(4,4+args.cpu)),topology=cfg_topology)
+    cases,refs = [],None
+    if stage.startswith('r'):
+        cases = sandbox8.read(args.issues,args.limit)
+        for case in cases:
+            await sandbox8.inspect(case,4)
+        if stage=='r2':
+            refs = reference(root,cases)
+    else:
+        w.prepare(root/'inputs',[cfg['compiler']],256)
+    options = gpu.options(args.model.resolve())
+    options['max_num_seqs'] = args.slots
+    preflight = gpu.preflight(args.model)
+    identity = dict(config=cfg,engine=options,model=preflight['model'],session=session['session']['uuid'],
+                    kernel=session['session']['kernel'],torch=session['runtime']['torch'],
+                    scripts={p.name:w.digest(p.read_bytes()) for p in HERE.glob('*.py')},
+                    cases=[(c['id'],c['image_id'],digest(c)) for c in cases],
+                    candidates=args.candidates,turns=args.turns,tool_timeout=args.tool_timeout)
+    locked(root/'profile.json',identity)
+    cfg.update(sources=sources,src=str(root/'inputs'),tmp=str(root))
+    ref = None
+    if stage=='a':
+        if not (root/'train/summary.json').exists():
+            raise ValueError('Run --stage train under this --root before --stage a')
+        ref = json.loads((root/'train/summary.json').read_text())['fixed']
+    settings = {k:v for k,v in vars(args).items() if k not in ('resume','root','model','issues','plan_only')}
+    folder.mkdir(exist_ok=True)
+    locked(folder/'plan.json',dict(plan=plan,settings=settings,fixed=ref,capture=digest(refs)))
+    attempts = folder/'attempts'
+    attempts.mkdir(exist_ok=True)
+    old = report.history(folder)
+    done = {r['spec']['id'] for r in old if r['status']=='ok'}
+    session_id = str(time.time_ns())
+    report.save(folder/f'session-{session_id}.json',dict(session=session,preflight=preflight))
+    engine = None
+    try:
+        if len(done)<len(plan):
+            engine = gpu.Engine(options)
+            engine.model8 = str(args.model.resolve())
+            async with asyncio.timeout(300):
+                await engine.warm()
+                if cases:
+                    from runtime8 import text_request
+                    await text_request(engine,'Say OK','warm',42,10,time.monotonic())
+                kv = await engine.llm.engine_core.call_utility_async('get_kv_cache_stats')
+                if kv['num_free_blocks']*kv['block_size']<args.slots*(4096 if cases else 768):
+                    raise ValueError('Insufficient KV headroom')
+                report.save(folder/f'kv-{session_id}.json',kv)
+        for i,item in enumerate(plan):
+            if item['id'] in done:
+                continue
+            print(f"[{i+1}/{len(plan)}] {stage} {item['id']}",flush=True)
+            attempt = f'{session_id}-{i:05}'
+            row = dict(spec=item,attempt=attempt,utc=time.time(),status='failed')
+            try:
+                async with asyncio.timeout(args.timeout), monitor(identity['session'],row):
+                    if cases:
+                        private = folder/'private'/attempt
+                        await repair8.execute(row,cfg,engine,args,[cases[j] for j in item['indices']],private,refs)
+                        row['artifact_hash'] = digest(json.loads((private/'artifacts.json').read_text()))
+                    else:
+                        await stream8.execute(row,cfg,engine,args)
+                row['status'] = 'ok'
+                print(row['metrics'],flush=True)
+            except BaseException:
+                row['failure'] = traceback.format_exc()
+                raise
+            finally:
+                report.save(attempts/(attempt+'.json'),row)
+    finally:
+        try:
+            info = report.summarize(folder,plan,ref)
+            report.pack(root)
+        finally:
+            if engine:
+                engine.close()
+            lock.close()
+    if not info['passed']:
+        raise SystemExit('Batch recorded with exclusions. Inspect summary.json before drawing conclusions.')
+
+
+def main():
+    a = arguments()
+    print('Output:',a.root,flush=True)
+    if a.stage=='c':
+        print('CPU-only overhead replay from',a.source)
+        if not a.plan_only:
+            if (a.root/'c').exists() and not a.resume:
+                raise ValueError('Use --resume to regenerate c')
+            report.benchmark(a.root/a.source,a.root/'c',a.reps)
+            report.pack(a.root)
+        return
+    plan = plans(a)
+    print(len(plan),'trials',Counter(r['label'] for r in plan),flush=True)
+    if a.plan_only:
+        print(json.dumps(plan[0],indent=2))
+        return
+    if sys.platform!='linux':
+        raise SystemExit('Live trials require Linux. Use --plan-only on Windows.')
+    asyncio.run(run(a,plan))
+
+
+if __name__=='__main__':
+    main()
