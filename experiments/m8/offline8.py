@@ -110,6 +110,8 @@ def main():
         for row in rows:
             if row['spec']['block'].split('-')[1]!='0':
                 continue
+            if row['metrics'].get('quality')=='v2' and not row['metrics']['complete']:
+                p.error('Refusing to export an incomplete v2 trajectory')
             path = folder/'private'/row['attempt']
             obj = json.loads((path/'artifacts.json').read_text())
             for key,case in obj.items():

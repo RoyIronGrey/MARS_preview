@@ -6,6 +6,7 @@ import re
 from time import monotonic
 from runtime8 import Pool, digest, text_request
 from sandbox8 import sandbox
+import quality8
 
 
 def parse(text,case):
@@ -92,6 +93,7 @@ def generation(case,i,last):
 async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandbox,generate=text_request):
     spec = row['spec']
     n = args.candidates
+    v2 = args.quality == 'v2'
     states = [dict(remaining=n*n,frozen=0) for _ in cases]
     pool = Pool(cfg['tool'],args.slots,scheduler(spec['policy'],states))
     row.update(events=pool.events,dispatch=pool.dispatch,issues=[])
@@ -103,7 +105,7 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
         record['localization'] = {k:case[k] for k in ('file','offset','source') if k in case}
         state = states[root]
         pairs, times, matrix = {},{},{}
-        base_ok = {}
+        base_ok, feedback_ok = {}, {}
         ready = [asyncio.Event() for _ in range(n)]
         shared = asyncio.Event()
 
@@ -123,9 +125,14 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
             await pool.use('gpu',key+label,role,work,root=root)
             return record[label]['text']
 
-        async def check(label,role,edit):
+        async def check(label,role,edit,slot):
+            if v2:
+                probes = quality8.probes_for(n,role,slot,edit['test'])
+                edit = dict(edit,test=quality8.harness(probes))
             async def work(mask):
                 result = await run_test(case,mask,edit,args.tool_timeout)
+                if v2:
+                    result = quality8.checked(result,probes)
                 record[label] = result
                 return {k:v for k,v in result.items() if k!='tail'}
             return await pool.use('cpu',key+label,role,work,root=root)
@@ -134,23 +141,34 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
             last = ''
             edit = None
             for turn in range(args.turns):
-                text = await llm(f'-gen{i}-{turn}',generation(case,i,last),
+                prompt = quality8.prompt(case,i,last) if v2 else generation(case,i,last)
+                text = await llm(f'-gen{i}-{turn}',prompt,
                                  spec['seed']+i*97+turn,768,'generate')
-                parsed = parse(text,case)
+                parsed = quality8.parse(text,case) if v2 else parse(text,case)
                 if parsed is None:
-                    last = 'Invalid response. Use valid JSON, a unique old substring and assert.'
+                    last = ('Invalid reply. Return only {"body":"...","test":"plain"}. '
+                            'No def or imports. Include the entire indented logic inside body.'
+                            if v2 else 'Invalid response. Use valid JSON, a unique old substring and assert.')
                     record[f'-invalid{i}-{turn}'] = True
                     continue
                 edit = parsed
                 label = f'-feedback{i}-{turn}'
-                result = await check(label,'feedback',edit)
+                result = await check(label,'feedback',edit,i)
+                if v2:
+                    feedback_ok[i] = result['status']=='pass'
                 status = reference[key][label]['status'] if reference is not None else result['status']
                 if status=='pass':
                     break
-                last = 'Previous attempt: '+text[:1000]+'\nTest output: '+record[label]['tail'][-600:]
+                last = (quality8.feedback(edit,record[label]) if v2 else
+                        'Previous attempt: '+text[:1000]+'\nTest output: '+record[label]['tail'][-600:])
             if edit:
-                base = await check(f'-base{i}','base',dict(edit,old='',new=''))
-                base_ok[i] = base['status']=='fail' and 'AssertionError' in record[f'-base{i}']['tail']
+                base = await check(f'-base{i}','base',dict(edit,old='',new=''),i)
+                if v2:
+                    probes = quality8.probes_for(n,'base',i,edit['test'])
+                    base_ok[i] = (base['status']=='fail' and
+                                  base['failed_probes']==quality8.original_failures(probes))
+                else:
+                    base_ok[i] = base['status']=='fail' and 'AssertionError' in record[f'-base{i}']['tail']
                 pairs[i] = edit
             times[i] = pool.now()
             state['frozen'] += 1
@@ -166,7 +184,7 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
             if i not in pairs or j not in pairs:
                 status = 'invalid'
             else:
-                result = await check(f'-v{i}-{j}','verify',dict(pairs[i],test=pairs[j]['test']))
+                result = await check(f'-v{i}-{j}','verify',dict(pairs[i],test=pairs[j]['test']),j)
                 status = result['status']
             matrix[i,j] = status
             state['remaining'] -= 1
@@ -181,13 +199,24 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
         usable = {k:v if base_ok.get(k[1]) else 'unverified' for k,v in matrix.items()}
         order,votes = ranking(usable,n)
         top = [i for i in order if i in pairs][:3]
+        if v2:
+            # Preserve all n*n scheduled checks, even for duplicate methods.
+            fingerprints = {i:quality8.fingerprint(pairs[i]) for i in sorted(pairs)}
+            eligible = [i for i in order if votes[i]==n and feedback_ok.get(i)]
+            top = []
+            seen = set()
+            for i in eligible:
+                if fingerprints[i] not in seen:
+                    seen.add(fingerprints[i])
+                    top.append(i)
+            top = top[:3]
         chosen = None
         fallback = False
         if top:
             prompt = ('Choose the best fix. Return only its integer ID. Issue: '+case['issue'][:1500]+
-                      '\nOptions: '+str([(i,votes[i],pairs[i]['new'][:650]) for i in top]))
+                      '\nOptions: '+str([(i,votes[i],pairs[i]['new'][:2000 if v2 else 650]) for i in top]))
             text = await llm('-select',prompt,spec['seed'],40,'select')
-            match = re.search(r'\b\d{1,3}\b',text)
+            match = re.fullmatch(r'\s*(\d{1,3})\s*',text) if v2 else re.search(r'\b\d{1,3}\b',text)
             fallback = not match or int(match[0]) not in top
             chosen = top[0] if fallback else int(match[0])
         done = pool.now()
@@ -200,6 +229,17 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
             votes=votes,chosen=chosen,fallback=fallback,verified_vote=chosen is not None and votes[chosen]>0,
             matrix=[[matrix[i,j] for j in range(n)] for i in range(n)]))
         record['final'] = pairs.get(chosen)
+        if v2:
+            distinguishing = sum(base_ok.get(j,False) and
+                                 {matrix[i,j] for i in pairs} >= {'pass','fail'} for j in pairs)
+            row['issues'][-1].update(
+                unique_patches=len(set(fingerprints.values())), patch_hashes=fingerprints,
+                distinguishing_tests=distinguishing,
+                test_variants={i:pairs[i]['test'] for i in sorted(pairs)},
+                eligible=eligible, base_ok=base_ok, feedback_ok=feedback_ok,
+                qualified_candidates=len(eligible),
+                decision='verified' if chosen is not None else
+                         'zero_votes' if not any(votes) else 'no_full_pass')
 
     try:
         async with asyncio.TaskGroup() as group:
@@ -214,6 +254,11 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
                          for label,rec in values.items() if isinstance(rec,dict)
                          and label not in ('final','localization'))
     row['work'] = digest([row['work'],[(x['votes'],x['chosen']) for x in issues]])
+    if v2:
+        details = sorted((k,label,digest(rec.get('prompt')),rec.get('failed_probes'))
+                         for k,values in frozen.items() for label,rec in values.items()
+                         if label.startswith('-') and isinstance(rec,dict))
+        row['work'] = digest([row['work'],details])
     stats = pool.stats([c['done_s'] for c in issues])
     stats.update(timeouts=sum(e['result'].get('status')=='timeout' for e in pool.events),
                  test_s=sum(e['result'].get('test_s',0) for e in pool.events),
@@ -222,10 +267,26 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
         stats[field] = sum(c[field] for c in issues)
     stats['complete'] = all(c['valid']==n and c['useful_tests'] and c['verified_vote']
                             for c in issues) and not stats['timeouts']
+    if v2:
+        stats['quality'] = 'v2'
+        for field in ('unique_patches','qualified_candidates','distinguishing_tests'):
+            stats[field] = sum(c[field] for c in issues)
+        stats['invalid_generations'] = sum(label.startswith('-invalid')
+                                           for rec in frozen.values() for label in rec)
+        stats['test_errors'] = sum(e['result'].get('status') in ('protocol_error','test_error','invalid_edit')
+                                   for e in pool.events)
+        stats['complete'] &= all(c['checks']==n*n and c['useful_tests']==n for c in issues)
+        # Syntax/runtime errors in a rejected candidate can be valid feedback.
+        stats['complete'] &= not any(e['result'].get('status')=='protocol_error' for e in pool.events)
     if reference is not None:
-        stats['changed_tests'] = sum(
-            rec['status']!=reference[k][label]['status']
-            for k,values in frozen.items() for label,rec in values.items()
-            if isinstance(rec,dict) and 'status' in rec)
+        def outcomes(records):
+            return {(k,label):(rec['status'],rec.get('failed_probes'))
+                    for k in frozen for label,rec in records[k].items()
+                    if isinstance(rec,dict) and 'status' in rec}
+        actual,expected = outcomes(frozen),outcomes(reference)
+        stats['changed_tests'] = sum(actual.get(k)!=expected.get(k) for k in actual.keys() | expected.keys())
         stats['complete'] &= not stats['changed_tests']
+        if v2:
+            stats['changed_final'] = sum(frozen[k]['final']!=reference[k]['final'] for k in frozen)
+            stats['complete'] &= not stats['changed_final']
     row['metrics'] = stats

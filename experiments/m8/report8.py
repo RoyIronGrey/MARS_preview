@@ -85,6 +85,18 @@ def summarize(folder,plan,ref=None):
     info = dict(planned=len(plan),accepted=len(latest),attempts=len(rows),
                 failed=sum(r['status']=='failed' for r in rows),excluded=excluded,
                 passed=len(latest)==len(plan) and not excluded)
+    if any(r['metrics'].get('quality')=='v2' for r in latest.values()):
+        quality = []
+        for r in latest.values():
+            for issue in r['issues']:
+                quality.append(dict(attempt=r['attempt'],policy=r['spec']['label'],
+                                    complete=r['metrics']['complete'],
+                                    **{k:issue[k] for k in ('id','valid','unique_patches','useful_tests',
+                                        'checks','distinguishing_tests','qualified_candidates','votes',
+                                        'chosen','decision','fallback')}))
+        table(folder/'quality.csv',quality)
+        info.update(quality='v2',complete=sum(x['complete'] for x in quality),
+                    zero_votes=sum(x['decision']=='zero_votes' for x in quality))
     if folder.name=='train' and info['passed']:
         info['fixed'] = min(ACTIONS,key=lambda k:mean(r['mean_s'] for r in results if r['policy']==k))
     table(folder/'results.csv',results)

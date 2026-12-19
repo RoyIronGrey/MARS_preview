@@ -12,6 +12,7 @@ import traceback
 
 from runtime8 import HERE,ROOT,gpu,digest,nvml_report,monitor
 import policy
+import quality8
 import repair8
 import report8 as report
 import sandbox8
@@ -55,6 +56,9 @@ def arguments(argv=None):
     p.add_argument('--stage',required=True,choices=('pilot','train','a','b','c','r1','r2','r3'))
     p.add_argument('--root',type=Path)
     p.add_argument('--plan-only',action='store_true')
+    p.add_argument('--quality',choices=('v1','v2'),default='v1',
+                   help='v2 uses a calibrated, offline Requests-1142 harness for R stages')
+    p.add_argument('--check-only',action='store_true',help='v2 R1 Docker controls only, without CUDA')
     p.add_argument('--resume',action='store_true')
     p.add_argument('--model',type=Path,default=Path(gpu.MODEL))
     p.add_argument('--cpu',type=int,choices=(2,4,8),default=4)
@@ -78,9 +82,15 @@ def arguments(argv=None):
     p.add_argument('--timeout',type=int,default=3600)
     p.add_argument('--tool-timeout',type=int,default=45)
     a = p.parse_args(argv)
+    if a.quality=='v2' and (not a.stage.startswith('r') or a.limit!=1):
+        p.error('--quality v2 requires r1/r2/r3 and --limit 1 (psf__requests-1142)')
+    if a.check_only and (a.quality!='v2' or a.stage!='r1' or a.plan_only):
+        p.error('--check-only requires --stage r1 --quality v2 without --plan-only')
     if not a.root:
-        a.root = ROOT/'outputs'/('m8r' if a.stage.startswith('r') else 'm8')/'v1'
+        a.root = ROOT/'outputs'/('m8r' if a.stage.startswith('r') else 'm8')/a.quality
     a.root = a.root.resolve()
+    if a.quality=='v2' and a.root.is_relative_to((ROOT/'outputs/m8r/v1').resolve()):
+        p.error('Use a fresh directory outside outputs/m8r/v1')
     if min(a.gap,a.prior_gap,a.reps,a.samples,a.turns,a.limit,a.timeout,a.tool_timeout)<=0 or a.seed<0:
         p.error('All sizes and times must be positive and seed nonnegative')
     if any(len(set(xs))!=len(xs) for xs in (a.patterns,a.errors)) or 'zero' not in a.errors:
@@ -99,10 +109,12 @@ def locked(path,obj):
         report.save(path,obj)
 
 
-def reference(root,cases):
+def reference(root,cases,quality='v1'):
     refs = {}
     for r in report.history(root/'r1'):
         if r['status']=='ok':
+            if quality=='v2' and (r['metrics'].get('quality')!='v2' or not r['metrics']['complete']):
+                raise ValueError('R2 requires a complete v2 R1 capture. Inspect r1/summary.json.')
             path = root/'r1'/'private'/r['attempt']/'artifacts.json'
             obj = json.loads(path.read_text(encoding='utf8'))
             if digest(obj)!=r['artifact_hash']:
@@ -111,6 +123,17 @@ def reference(root,cases):
     if set(refs)!={c['id'] for c in cases}:
         raise ValueError('Complete r1 before r2 under the same --root')
     return refs
+
+
+async def prepare_cases(args):
+    cases = sandbox8.read(args.issues,args.limit)
+    controls = None
+    for case in cases:
+        await sandbox8.inspect(case,4)
+        if args.quality=='v2':
+            controls = await quality8.calibrate(case,args.candidates,4,args.tool_timeout,sandbox8.sandbox)
+            print('M8-R v2 controls passed (expected failed probes):',controls,flush=True)
+    return cases,controls
 
 
 async def run(args,plan):
@@ -130,11 +153,9 @@ async def run(args,plan):
     cfg.update(tool=list(range(4,4+args.cpu)),topology=cfg_topology)
     cases,refs = [],None
     if stage.startswith('r'):
-        cases = sandbox8.read(args.issues,args.limit)
-        for case in cases:
-            await sandbox8.inspect(case,4)
+        cases,controls = await prepare_cases(args)
         if stage=='r2':
-            refs = reference(root,cases)
+            refs = reference(root,cases,args.quality)
     else:
         w.prepare(root/'inputs',[cfg['compiler']],256)
     options = gpu.options(args.model.resolve())
@@ -146,6 +167,8 @@ async def run(args,plan):
                     cases=[(c['id'],c['image_id'],digest(c)) for c in cases],
                     candidates=args.candidates,turns=args.turns,tool_timeout=args.tool_timeout)
     locked(root/'profile.json',identity)
+    if args.quality=='v2':
+        locked(root/'controls.json',controls)
     cfg.update(sources=sources,src=str(root/'inputs'),tmp=str(root))
     ref = None
     if stage=='a':
@@ -211,6 +234,9 @@ async def run(args,plan):
 def main():
     a = arguments()
     print('Output:',a.root,flush=True)
+    if a.check_only:
+        asyncio.run(prepare_cases(a))
+        return
     if a.stage=='c':
         print('CPU-only overhead replay from',a.source)
         if not a.plan_only:
