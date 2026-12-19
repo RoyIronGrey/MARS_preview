@@ -4,6 +4,8 @@
 
 ## 1　先单独验证容器
 
+**已在 53bd8d1 上做过 R1 的用户**请保留原先的 v2 目录。更新解析器后，本文所有正式阶段均追加 `--root outputs/m8r/v2-1`。首轮复测建议保持原有配置，四个候选、两轮、seed 801。新版接受单个 Python 围栏内的函数体（测试变体固定为 plain），以及在 JSON 的 body 内包含精确目标函数声明的情况。所有形式都要经过同样的语法和回归检查。模型实际进入反馈后，下一轮提示及工作量会变化，不能拿旧失败轨迹与新轨迹计算调度加速比。
+
 在服务器 MARS 根目录运行。沿用原有 `outputs/m8r/issues.json`，无需下载其他镜像。检查不加载推理引擎、不需要 NVML，也不创建计时批次。
 
 ```bash
@@ -42,6 +44,7 @@ cat outputs/m8r/v2/r1/results.csv
 - `summary.json` 的 passed 为批次验收结果。accepted 只代表执行完成。`quality.csv` 中 valid 是解析成功的候选数，unique_patches 按 AST 去重，useful_tests 统计基线复核合格列，distinguishing_tests 统计同时有通过和功能失败的合格列，qualified_candidates 是所有检查通过的候选数。AST 不同仍可能行为相同。四列也可能只覆盖两类近似的请求行为。
 - 默认 R1 验收需 valid=4、useful_tests=4、checks=16、qualified_candidates 至少为 1，且无超时或结果协议错误。全部候选都通过时 distinguishing_tests 可以为 0。这种情况适合确认执行通路，不能用于证明存在候选筛选收益。通过本地用例也不能代替 SWE-bench 官方评测。
 - 如果未通过，保留 `outputs/m8r/v2-summary.tar.gz` 和服务器上的 private 目录。归档包含失败检查名、时间线和决策，排除 private。中断可加 --resume，已完成但质量未通过的轨迹不会重抽。独立复测可指定 `--seed 802 --root outputs/m8r/v2-seed802`，保留各次尝试。
+- 自定义目录 v2-1 对应的归档为 `outputs/m8r/v2-1-summary.tar.gz`。新增的 `r1/parsing.csv` 逐轮记录解析状态和格式或拒绝原因，不导出模型正文。no_valid_patch 表示没有候选进入验证，zero_votes 表示有候选但没有合格票。
 
 ## 3　R2 和 R3
 

@@ -126,6 +126,34 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(q.checked(dict(status='fail',tail='AssertionError'),{})['status'],'test_error')
         self.assertEqual(q.checked(dict(status='timeout'),{})['status'],'timeout')
 
+    def test_output_formats(self):
+        body = q.textwrap.dedent(GOOD)
+        wrapped = q.SIGNATURE + GOOD
+        for text, form, variant in [
+            ('```python\n'+body+'\n```','python_block','plain'),
+            (json.dumps(dict(body=wrapped,test='query')),'json_method','query'),
+            ('```json\n'+json.dumps(dict(body=body,test='plain'))+'\n```','json','plain'),
+            ('```py\n'+wrapped+'\n```','python_block_method','plain')]:
+            edit,reason = q.parse_detail(text,CASE)
+            self.assertEqual(reason,form)
+            self.assertEqual(edit,dict(q.reference_edit(CASE),test=variant))
+        for src in ['def unrelated(self, body):\n    return',
+                    'def prepare_content_length(self, body):\n    return\npass',
+                    'def prepare_content_length(self, body):\n    import os',
+                    'def prepare_content_length(self, body):\n    def nested(): pass',
+                    '@other\ndef prepare_content_length(self, body):\n    pass',
+                    'def prepare_content_length(self, body=1):\n    pass',
+                    'pass\n```\n```python\npass', 'self.__dict__', 'exec("pass")']:
+            for text in ('```python\n'+src+'\n```',json.dumps(dict(body=src,test='plain'))):
+                self.assertIsNone(q.parse(text,CASE),src)
+
+    def test_specific_feedback(self):
+        message = q.feedback(q.reference_edit(CASE),dict(status='fail',
+                             failed_probes=['0_plain','1_query','post_empty','get_bytes','file_body']))
+        for fragment in ('bodyless GET','bodyless HEAD',"Content-Length='0'",
+                         "Content-Length='4'",'rewind'):
+            self.assertIn(fragment,message)
+
     async def test_controls(self):
         for n in (2,4,10):
             checks = (await q.calibrate(CASE,n,4,45,sandbox))['controls']
@@ -152,7 +180,7 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                 return '0',dict(output_tokens=1)
             slot,turn = map(int,key.split('-gen')[1].split('-'))
             if turn:
-                self.assertIn('post_bytes',prompt)
+                self.assertIn('post_bytes' if bodies[slot] else 'Invalid reply',prompt)
             text = json.dumps(dict(body=bodies[slot],test='query' if slot%2 else 'plain'))
             return text,dict(output_tokens=50)
         async def replay(engine,rec,key,zero):
@@ -181,6 +209,19 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('-select',rec[q.CASE])
             with self.assertRaises(ValueError):
                 run_m8.reference(root,[CASE],'v2')
+
+    async def test_no_valid_patch(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            row,rec = await self.workflow(root,['']*4)
+            self.assertEqual(row['issues'][0]['decision'],'no_valid_patch')
+            self.assertEqual(row['metrics']['checks'],0)
+            self.assertEqual(row['metrics']['invalid_generations'],8)
+            with contextlib.redirect_stdout(io.StringIO()):
+                info = report8.summarize(root/'r1',[row['spec']])
+            self.assertEqual(info['no_valid_patch'],1)
+            self.assertEqual(info['zero_votes'],0)
+            self.assertEqual((root/'r1/parsing.csv').read_text().count('body_size_or_type'),8)
 
     async def test_missing_control_cannot_win(self):
         async def wrong_base(case, mask, pair, timeout):

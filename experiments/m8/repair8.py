@@ -105,7 +105,7 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
         record['localization'] = {k:case[k] for k in ('file','offset','source') if k in case}
         state = states[root]
         pairs, times, matrix = {},{},{}
-        base_ok, feedback_ok = {}, {}
+        base_ok, feedback_ok, parse_log = {}, {}, {}
         ready = [asyncio.Event() for _ in range(n)]
         shared = asyncio.Event()
 
@@ -144,9 +144,13 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
                 prompt = quality8.prompt(case,i,last) if v2 else generation(case,i,last)
                 text = await llm(f'-gen{i}-{turn}',prompt,
                                  spec['seed']+i*97+turn,768,'generate')
-                parsed = quality8.parse(text,case) if v2 else parse(text,case)
+                if v2:
+                    parsed,reason = quality8.parse_detail(text,case)
+                    parse_log[f'{i}-{turn}'] = dict(accepted=parsed is not None,detail=reason)
+                else:
+                    parsed = parse(text,case)
                 if parsed is None:
-                    last = ('Invalid reply. Return only {"body":"...","test":"plain"}. '
+                    last = (f'Invalid reply ({reason}). Return only {{"body":"...","test":"plain"}}. '
                             'No def or imports. Include the entire indented logic inside body.'
                             if v2 else 'Invalid response. Use valid JSON, a unique old substring and assert.')
                     record[f'-invalid{i}-{turn}'] = True
@@ -233,12 +237,13 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
             distinguishing = sum(base_ok.get(j,False) and
                                  {matrix[i,j] for i in pairs} >= {'pass','fail'} for j in pairs)
             row['issues'][-1].update(
+                parse_log=parse_log,
                 unique_patches=len(set(fingerprints.values())), patch_hashes=fingerprints,
                 distinguishing_tests=distinguishing,
                 test_variants={i:pairs[i]['test'] for i in sorted(pairs)},
                 eligible=eligible, base_ok=base_ok, feedback_ok=feedback_ok,
                 qualified_candidates=len(eligible),
-                decision='verified' if chosen is not None else
+                decision='no_valid_patch' if not pairs else 'verified' if chosen is not None else
                          'zero_votes' if not any(votes) else 'no_full_pass')
 
     try:

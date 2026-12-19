@@ -1,6 +1,7 @@
 """M8-R v2. Fixed Requests probes, bounded method edits and pre-timing controls."""
 import ast
 import json
+import re
 import textwrap
 
 from runtime8 import digest
@@ -150,27 +151,53 @@ def prompt(case, i, last):
         'no def, no imports, no tests, no markdown. Start at column zero, use four-space steps. '
         '"test": "plain" or "query" to choose the offline Request.prepare() input for your '
         f'{"GET" if i % 2 == 0 else "HEAD"} case. Consider both GET and HEAD. Preserve '
-        'existing behavior for bodies, '
-        'explicit headers, seek/tell and other methods. Only use self.method, self.headers, '
+        'existing behavior for bodies, explicit headers, seek/tell and other methods. '
+        'Do not remove a user-provided length. Verify both empty and nonempty POST. '
+        'Only use self.method, self.headers, '
         'body, str, len, hasattr and existing method operations. '
         + approaches[i % len(approaches)] + '\nIssue: ' + case['issue'][:1800]
-        + '\nOriginal method:\n' + method(case) + '\n' + last)
+        + '\nOriginal method:\n' + method(case) + '\n' + last
+        + '\nOutput format: {"body":"<method body only>","test":"plain"}')
 
 
 def parse(text, case):
-    """Constrain edits to a single method. Docker isolation is still required."""
+    return parse_detail(text, case)[0]
+
+
+def parse_detail(text, case):
+    """Normalize formatting only. All paths pass through the same AST restrictions."""
     try:
-        obj = json.loads(text[text.index('{'):text.rindex('}')+1])
-        if (not isinstance(obj, dict) or set(obj) != {'body', 'test'}
-                or obj['test'] not in VARIANTS or not isinstance(obj['body'], str)
-                or not 0 < len(obj['body']) <= 2000):
-            return None
+        raw = text.strip()
+        fence = re.fullmatch(r'```(python|py|json)[ \t]*\r?\n(.*?)\r?\n```',raw,re.S|re.I)
+        if fence and '```' in fence[2]:
+            return None, 'multiple_blocks'
+        if fence and fence[1].lower() in ('python','py'):
+            # A single code-only reply has no variant. Use the calibrated plain input.
+            obj = dict(body=fence[2],test='plain')
+            form = 'python_block'
+        else:
+            obj = json.loads(fence[2] if fence else raw)
+            form = 'json'
+        if not isinstance(obj, dict) or set(obj) != {'body','test'}:
+            return None, 'json_fields'
+        if obj['test'] not in VARIANTS:
+            return None, 'test_variant'
+        if not isinstance(obj['body'], str) or not 0 < len(obj['body']) <= 2000:
+            return None, 'body_size_or_type'
         body = textwrap.dedent(obj['body'].strip('\n')).rstrip()
+        if body.startswith(SIGNATURE.lstrip()):
+            wrapper = ast.parse(body)
+            if len(wrapper.body)!=1 or not isinstance(wrapper.body[0],ast.FunctionDef):
+                return None, 'extra_statements'
+            body = textwrap.dedent(body.split('\n',1)[1])
+            form += '_method'
         old = method(case)
         new = SIGNATURE + textwrap.indent(body, ' '*8)
         tree = ast.parse(textwrap.dedent(new))
-        if len(tree.body) != 1 or new == old:
-            return None
+        if len(tree.body) != 1:
+            return None, 'extra_statements'
+        if new == old:
+            return None, 'unchanged'
         func = tree.body[0]
         for stmt in func.body:
             for node in ast.walk(stmt):
@@ -182,25 +209,38 @@ def parse(text, case):
                     ast.Name, ast.Constant, ast.Call, ast.Attribute, ast.Subscript,
                     ast.Load, ast.Store, ast.Del, ast.IfExp,
                 )):
-                    return None
+                    return None, 'forbidden_' + type(node).__name__
                 if isinstance(node, ast.Attribute) and node.attr not in (
                         'headers', 'method', 'get', 'pop', 'seek', 'tell', 'upper', 'lower'):
-                    return None
+                    return None, 'forbidden_attribute'
                 if isinstance(node, ast.Name) and node.id not in (
                         'body', 'self', 'str', 'len', 'hasattr', 'length', 'method'):
-                    return None
-        return dict(old=old, new=new, test=obj['test'])
-    except (ValueError, SyntaxError, TypeError, RecursionError):
-        return None
+                    return None, 'forbidden_name'
+        return dict(old=old, new=new, test=obj['test']), form
+    except (ValueError, SyntaxError, TypeError, RecursionError) as exc:
+        return None, type(exc).__name__
 
 
 def feedback(edit, result):
-    detail = (', '.join(result['failed_probes']) if result['status'] == 'fail'
-              else result['status'] + ' ' + result.get('tail', '')[-350:])
+    if result['status']=='fail':
+        failures = result['failed_probes']
+        detail = []
+        for verb, parity in [('GET',0),('HEAD',1)]:
+            if any(k[0].isdigit() and int(k.split('_')[0])%2==parity for k in failures):
+                detail.append(f'bodyless {verb}: expect no automatic Content-Length')
+        for name in failures:
+            if name in GUARDS:
+                verb,data,header,expected = GUARDS[name]
+                detail.append(f'{name}: {verb}, body={data!r}, explicit length={header!r}, '
+                              f'expected Content-Length={expected!r}')
+            elif name=='file_body':
+                detail.append('file_body: expect length 6 and rewind to offset 0')
+        detail = '; '.join(detail)
+    else:
+        detail = result['status'] + ' ' + result.get('tail', '')[-350:]
     return ('Previous body:\n' + edit['new'][len(SIGNATURE):] +
             '\nFailed offline checks: ' + detail +
-            '\nNumbered checks are bodyless GET (even) and HEAD (odd). '
-            'Check default headers, preserve explicit length, empty POST, byte lengths '
+            '\nCheck default headers, preserve explicit length, empty POST, byte lengths '
             'and file length/rewind. Correct the previous body. Return body and test as JSON.')
 
 

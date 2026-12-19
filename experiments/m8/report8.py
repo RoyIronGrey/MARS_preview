@@ -68,7 +68,9 @@ def summarize(folder,plan,ref=None):
             results.append(dict(block=block,policy=r['spec']['label'],monitor_ok=r['monitor_ok'],
                                 **r['metrics']))
         if any(not r['metrics'].get('complete',True) for r in group):
-            excluded.append((block,'invalid candidate, timeout or no verified vote'))
+            no_patch = any(r['metrics'].get('quality')=='v2' and not r['metrics']['valid'] for r in group)
+            excluded.append((block,'no valid patch; inspect parsing.csv' if no_patch else
+                             'invalid candidate, timeout or no verified vote'))
             continue
         if len({digest(r['work']) for r in group})!=1:
             excluded.append((block,'different work or outcomes'))
@@ -87,15 +89,22 @@ def summarize(folder,plan,ref=None):
                 passed=len(latest)==len(plan) and not excluded)
     if any(r['metrics'].get('quality')=='v2' for r in latest.values()):
         quality = []
+        parsing = []
         for r in latest.values():
             for issue in r['issues']:
+                for key,entry in sorted(issue.get('parse_log',{}).items()):
+                    candidate,turn = key.split('-')
+                    parsing.append(dict(attempt=r['attempt'],policy=r['spec']['label'],id=issue['id'],
+                                        candidate=candidate,turn=turn,**entry))
                 quality.append(dict(attempt=r['attempt'],policy=r['spec']['label'],
                                     complete=r['metrics']['complete'],
                                     **{k:issue[k] for k in ('id','valid','unique_patches','useful_tests',
                                         'checks','distinguishing_tests','qualified_candidates','votes',
                                         'chosen','decision','fallback')}))
         table(folder/'quality.csv',quality)
+        table(folder/'parsing.csv',parsing)
         info.update(quality='v2',complete=sum(x['complete'] for x in quality),
+                    no_valid_patch=sum(x['decision']=='no_valid_patch' for x in quality),
                     zero_votes=sum(x['decision']=='zero_votes' for x in quality))
     if folder.name=='train' and info['passed']:
         info['fixed'] = min(ACTIONS,key=lambda k:mean(r['mean_s'] for r in results if r['policy']==k))
