@@ -13,6 +13,7 @@ import traceback
 from runtime8 import HERE,ROOT,gpu,digest,nvml_report,monitor
 import policy
 import quality8
+import quality22
 import repair8
 import report8 as report
 import sandbox8
@@ -56,7 +57,7 @@ def arguments(argv=None):
     p.add_argument('--stage',required=True,choices=('pilot','train','a','b','c','r1','r2','r3'))
     p.add_argument('--root',type=Path)
     p.add_argument('--plan-only',action='store_true')
-    p.add_argument('--quality',choices=('v1','v2'),default='v1',
+    p.add_argument('--quality',choices=('v1','v2','v2.2'),default='v1',
                    help='v2 uses a calibrated, offline Requests-1142 harness for R stages')
     p.add_argument('--check-only',action='store_true',help='v2 R1 Docker controls only, without CUDA')
     p.add_argument('--resume',action='store_true')
@@ -77,20 +78,32 @@ def arguments(argv=None):
     p.add_argument('--issues',type=Path,default=sandbox8.DEFAULT)
     p.add_argument('--limit',type=int,default=1)
     p.add_argument('--concurrent',type=int,choices=(1,2,4),default=1)
-    p.add_argument('--turns',type=int,default=2)
+    p.add_argument('--turns',type=int)
+    p.add_argument('--format-retries',type=int,help='v2.2 extra format attempts per candidate (default 2)')
     p.add_argument('--candidates',type=int,choices=(2,4,10),default=4)
     p.add_argument('--timeout',type=int,default=3600)
     p.add_argument('--tool-timeout',type=int,default=45)
     a = p.parse_args(argv)
-    if a.quality=='v2' and (not a.stage.startswith('r') or a.limit!=1):
-        p.error('--quality v2 requires r1/r2/r3 and --limit 1 (psf__requests-1142)')
-    if a.check_only and (a.quality!='v2' or a.stage!='r1' or a.plan_only):
-        p.error('--check-only requires --stage r1 --quality v2 without --plan-only')
+    v22 = a.quality==quality22.VERSION
+    if a.turns is None:
+        a.turns = 3 if v22 else 2
+    if a.quality!='v1' and (not a.stage.startswith('r') or a.limit!=1):
+        p.error('Requests profiles require r1/r2/r3 and --limit 1 (psf__requests-1142)')
+    if v22:
+        if a.format_retries is None:
+            a.format_retries = 2
+        if a.candidates!=4 or not 0<=a.format_retries<=5 or a.turns>3:
+            p.error('v2.2 requires 4 candidates, 1-3 turns and 0-5 format retries')
+    elif a.format_retries is not None:
+        p.error('--format-retries requires --quality v2.2')
+    if a.check_only and (a.quality=='v1' or a.stage!='r1' or a.plan_only):
+        p.error('--check-only requires --stage r1 --quality v2 or v2.2 without --plan-only')
     if not a.root:
-        a.root = ROOT/'outputs'/('m8r' if a.stage.startswith('r') else 'm8')/a.quality
+        a.root = ROOT/'outputs'/('m8r' if a.stage.startswith('r') else 'm8')/a.quality.replace('.','-')
     a.root = a.root.resolve()
-    if a.quality=='v2' and a.root.is_relative_to((ROOT/'outputs/m8r/v1').resolve()):
-        p.error('Use a fresh directory outside outputs/m8r/v1')
+    protected = ('v1','v2','v2-1') if v22 else ('v1',) if a.quality=='v2' else ()
+    if any(a.root.is_relative_to((ROOT/'outputs/m8r'/d).resolve()) for d in protected):
+        p.error('Use a fresh directory outside previous experiment roots')
     if min(a.gap,a.prior_gap,a.reps,a.samples,a.turns,a.limit,a.timeout,a.tool_timeout)<=0 or a.seed<0:
         p.error('All sizes and times must be positive and seed nonnegative')
     if any(len(set(xs))!=len(xs) for xs in (a.patterns,a.errors)) or 'zero' not in a.errors:
@@ -113,8 +126,8 @@ def reference(root,cases,quality='v1'):
     refs = {}
     for r in report.history(root/'r1'):
         if r['status']=='ok':
-            if quality=='v2' and (r['metrics'].get('quality')!='v2' or not r['metrics']['complete']):
-                raise ValueError('R2 requires a complete v2 R1 capture. Inspect r1/summary.json.')
+            if quality!='v1' and (r['metrics'].get('quality')!=quality or not r['metrics']['complete']):
+                raise ValueError(f'R2 requires a complete {quality} R1 capture. Inspect r1/summary.json.')
             path = root/'r1'/'private'/r['attempt']/'artifacts.json'
             obj = json.loads(path.read_text(encoding='utf8'))
             if digest(obj)!=r['artifact_hash']:
@@ -133,6 +146,9 @@ async def prepare_cases(args):
         if args.quality=='v2':
             controls = await quality8.calibrate(case,args.candidates,4,args.tool_timeout,sandbox8.sandbox)
             print('M8-R v2 controls passed (expected failed probes):',controls,flush=True)
+        elif args.quality==quality22.VERSION:
+            controls = await quality22.calibrate(case,4,args.tool_timeout,sandbox8.sandbox)
+            print('M8-R v2.2 controls passed',list(controls['suites']),flush=True)
     return cases,controls
 
 
@@ -166,8 +182,10 @@ async def run(args,plan):
                     scripts={p.name:w.digest(p.read_bytes()) for p in HERE.glob('*.py')},
                     cases=[(c['id'],c['image_id'],digest(c)) for c in cases],
                     candidates=args.candidates,turns=args.turns,tool_timeout=args.tool_timeout)
+    if args.quality==quality22.VERSION:
+        identity.update(quality=args.quality,format_retries=args.format_retries)
     locked(root/'profile.json',identity)
-    if args.quality=='v2':
+    if args.quality!='v1':
         locked(root/'controls.json',controls)
     cfg.update(sources=sources,src=str(root/'inputs'),tmp=str(root))
     ref = None
@@ -246,6 +264,9 @@ def main():
             report.pack(a.root)
         return
     plan = plans(a)
+    if a.quality==quality22.VERSION:
+        print(f'v2.2: {a.candidates} candidates, up to {a.turns} functional turns + '
+              f'{a.format_retries} format retries per candidate. Final regression required.')
     print(len(plan),'trials',Counter(r['label'] for r in plan),flush=True)
     if a.plan_only:
         print(json.dumps(plan[0],indent=2))

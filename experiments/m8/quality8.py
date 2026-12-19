@@ -37,9 +37,9 @@ def triggers(n):
             for i in range(n) for variant in VARIANTS}
 
 
-def harness(probes):
+def harness(probes, *, with_file=True):
     """Only fixed data from this module are interpolated into the sandbox program."""
-    return f"probes = {probes!r}\n" + r'''
+    program = f"probes = {probes!r}\n" + r'''
 import io
 import json
 import requests
@@ -66,16 +66,19 @@ for name, (verb, data, header, expected) in probes.items():
     if req.method != verb:
         raise RuntimeError('Unexpected request method')
     out[name] = matches_length(req.headers, expected)
+'''
+    if with_file:
+        program += r'''
 # Exercise this method directly for seekable bodies. prepare_body can bypass it.
 stream = io.BytesIO(b'abcdef')
 req = requests.Request('POST', 'http://example.invalid/').prepare()
 req.prepare_content_length(stream)
 out['file_body'] = matches_length(req.headers, '6') and stream.tell() == 0
-print('M8R2_RESULT=' + json.dumps(out, sort_keys=True))
 '''
+    return program + "print('M8R2_RESULT=' + json.dumps(out, sort_keys=True))\n"
 
 
-def checked(result, probes):
+def checked(result, probes, *, with_file=True):
     """A crash, timeout, successful early exit or arbitrary assertion cannot cast a vote."""
     data = dict(result)
     data['failed_probes'] = []
@@ -88,7 +91,8 @@ def checked(result, probes):
         if not line.startswith(MARK):
             raise ValueError
         outcomes = json.loads(line[len(MARK):])
-        if (not isinstance(outcomes, dict) or set(outcomes) != set(probes) | {'file_body'}
+        required = set(probes) | ({'file_body'} if with_file else set())
+        if (not isinstance(outcomes, dict) or set(outcomes) != required
                 or not all(type(x) is bool for x in outcomes.values())):
             raise ValueError
     except (KeyError, IndexError, ValueError):
@@ -221,7 +225,7 @@ def parse_detail(text, case):
         return None, type(exc).__name__
 
 
-def feedback(edit, result):
+def feedback(edit, result, *, local_only=False):
     if result['status']=='fail':
         failures = result['failed_probes']
         detail = []
@@ -238,10 +242,11 @@ def feedback(edit, result):
         detail = '; '.join(detail)
     else:
         detail = result['status'] + ' ' + result.get('tail', '')[-350:]
+    advice = ('Fix these local failures without changing unrelated behavior.' if local_only else
+              'Check default headers, preserve explicit length, empty POST, byte lengths '
+              'and file length/rewind. Correct the previous body.')
     return ('Previous body:\n' + edit['new'][len(SIGNATURE):] +
-            '\nFailed offline checks: ' + detail +
-            '\nCheck default headers, preserve explicit length, empty POST, byte lengths '
-            'and file length/rewind. Correct the previous body. Return body and test as JSON.')
+            '\nFailed offline checks: ' + detail + '\n' + advice + ' Return body and test as JSON.')
 
 
 def fingerprint(edit):

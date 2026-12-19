@@ -7,6 +7,7 @@ from time import monotonic
 from runtime8 import Pool, digest, text_request
 from sandbox8 import sandbox
 import quality8
+import quality22
 
 
 def parse(text,case):
@@ -37,12 +38,12 @@ def scheduler(policy,states):
         def score(job):
             state = states[job['root']]
             interaction = job['role'] in ('feedback','base')
-            final = job['role']=='select'
+            final = job['role'] in ('select','regression')
             left = state['remaining']
             if policy=='C' or policy=='G' or policy=='I':
                 return int(interaction and policy in ('C','I'))+int(final and policy in ('G','I'))
             if policy=='K':
-                return {'generate':5,'feedback':4,'base':3,'verify':2,'select':1}[job['role']]
+                return {'generate':5,'feedback':4,'base':3,'verify':2,'select':1,'regression':0}[job['role']]
             if policy=='J':
                 # Value of unblocking a downstream stage, discounted by opposite-pool pressure.
                 opposite = 'gpu' if job['kind']=='cpu' else 'cpu'
@@ -93,7 +94,9 @@ def generation(case,i,last):
 async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandbox,generate=text_request):
     spec = row['spec']
     n = args.candidates
-    v2 = args.quality == 'v2'
+    v22 = args.quality == quality22.VERSION
+    v2 = args.quality == 'v2' or v22
+    protocol = quality22 if v22 else quality8
     states = [dict(remaining=n*n,frozen=0) for _ in cases]
     pool = Pool(cfg['tool'],args.slots,scheduler(spec['policy'],states))
     row.update(events=pool.events,dispatch=pool.dispatch,issues=[])
@@ -127,12 +130,17 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
 
         async def check(label,role,edit,slot):
             if v2:
-                probes = quality8.probes_for(n,role,slot,edit['test'])
-                edit = dict(edit,test=quality8.harness(probes))
+                probes = (quality22.probes_for(role,slot,edit['test']) if v22 else
+                          quality8.probes_for(n,role,slot,edit['test']))
+                with_file = not v22 or role=='regression'
+                edit = dict(edit,test=quality8.harness(probes,with_file=with_file))
             async def work(mask):
                 result = await run_test(case,mask,edit,args.tool_timeout)
                 if v2:
-                    result = quality8.checked(result,probes)
+                    result = quality8.checked(result,probes,with_file=with_file)
+                    if v22:
+                        result['suite'] = digest(edit['test'])
+                        result['probes'] = sorted(probes) + (['file_body'] if with_file else [])
                 record[label] = result
                 return {k:v for k,v in result.items() if k!='tail'}
             return await pool.use('cpu',key+label,role,work,root=root)
@@ -140,34 +148,52 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
         async def candidate(i):
             last = ''
             edit = None
-            for turn in range(args.turns):
-                prompt = quality8.prompt(case,i,last) if v2 else generation(case,i,last)
+            retries = functional = 0
+            format_hint = ''
+            budget = args.format_retries if v22 else 0
+            for turn in range(args.turns+budget):
+                prompt = protocol.prompt(case,i,last+format_hint) if v2 else generation(case,i,last)
                 text = await llm(f'-gen{i}-{turn}',prompt,
                                  spec['seed']+i*97+turn,768,'generate')
                 if v2:
-                    parsed,reason = quality8.parse_detail(text,case)
+                    parsed,reason = protocol.parse_detail(text,case)
                     parse_log[f'{i}-{turn}'] = dict(accepted=parsed is not None,detail=reason)
+                    if v22:
+                        parse_log[f'{i}-{turn}'].update(functional_turn=functional+1,
+                                                        format_retry=bool(format_hint))
                 else:
                     parsed = parse(text,case)
                 if parsed is None:
-                    last = (f'Invalid reply ({reason}). Return only {{"body":"...","test":"plain"}}. '
+                    hint = (f'Invalid reply ({reason}). Return only {{"body":"...","test":"plain"}}. '
                             'No def or imports. Include the entire indented logic inside body.'
                             if v2 else 'Invalid response. Use valid JSON, a unique old substring and assert.')
                     record[f'-invalid{i}-{turn}'] = True
+                    if v22:
+                        if retries>=budget:
+                            break
+                        format_hint = '\n'+hint
+                        retries += 1
+                    else:
+                        last = hint
                     continue
                 edit = parsed
+                functional += 1
+                format_hint = ''
                 label = f'-feedback{i}-{turn}'
                 result = await check(label,'feedback',edit,i)
                 if v2:
                     feedback_ok[i] = result['status']=='pass'
                 status = reference[key][label]['status'] if reference is not None else result['status']
-                if status=='pass':
+                if status=='pass' or functional>=args.turns:
                     break
-                last = (quality8.feedback(edit,record[label]) if v2 else
+                last = (quality8.feedback(edit,record[label],local_only=v22) if v2 else
                         'Previous attempt: '+text[:1000]+'\nTest output: '+record[label]['tail'][-600:])
             if edit:
                 base = await check(f'-base{i}','base',dict(edit,old='',new=''),i)
-                if v2:
+                if v22:
+                    probes = quality22.column(i,edit['test'])
+                    base_ok[i] = quality22.matches(base,quality22.expected_base(probes))
+                elif v2:
                     probes = quality8.probes_for(n,'base',i,edit['test'])
                     base_ok[i] = (base['status']=='fail' and
                                   base['failed_probes']==quality8.original_failures(probes))
@@ -214,6 +240,12 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
                     seen.add(fingerprints[i])
                     top.append(i)
             top = top[:3]
+        if v22:
+            # Replay the recorded selection even under test drift. Mismatches
+            # invalidate the trial without dropping the last two timed tasks.
+            if reference is not None:
+                top = reference[key]['shortlist']
+            record['shortlist'] = top
         chosen = None
         fallback = False
         if top:
@@ -223,6 +255,13 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
             match = re.fullmatch(r'\s*(\d{1,3})\s*',text) if v2 else re.search(r'\b\d{1,3}\b',text)
             fallback = not match or int(match[0]) not in top
             chosen = top[0] if fallback else int(match[0])
+        selected = chosen
+        regression = 'not_run'
+        if v22 and selected is not None:
+            final_test = await check('-regression','regression',pairs[selected],selected)
+            regression = final_test['status']
+            if regression!='pass' or selected not in eligible:
+                chosen = None
         done = pool.now()
         last = max(times.values())
         checks = [j for j in pool.events if j['root']==root and j['role']=='verify']
@@ -244,7 +283,18 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
                 eligible=eligible, base_ok=base_ok, feedback_ok=feedback_ok,
                 qualified_candidates=len(eligible),
                 decision='no_valid_patch' if not pairs else 'verified' if chosen is not None else
+                         'regression_failed' if regression not in ('not_run','pass') else
                          'zero_votes' if not any(votes) else 'no_full_pass')
+            if v22:
+                # Count newly detected failures only after a successful local check.
+                local = [i for i in sorted(pairs) if feedback_ok.get(i)]
+                caught = [i for i in local if any(base_ok.get(j) and matrix[i,j]=='fail'
+                                                  for j in range(n))]
+                row['issues'][-1].update(selected=selected,regression=regression,
+                    local_passed=len(local),newly_rejected=len(caught),
+                    newly_rejected_ids=caught,
+                    cross_rejections={quality22.GROUPS[j]:[i for i in local
+                        if base_ok.get(j) and matrix[i,j]=='fail'] for j in range(n)})
 
     try:
         async with asyncio.TaskGroup() as group:
@@ -273,7 +323,7 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
     stats['complete'] = all(c['valid']==n and c['useful_tests'] and c['verified_vote']
                             for c in issues) and not stats['timeouts']
     if v2:
-        stats['quality'] = 'v2'
+        stats['quality'] = args.quality
         for field in ('unique_patches','qualified_candidates','distinguishing_tests'):
             stats[field] = sum(c[field] for c in issues)
         stats['invalid_generations'] = sum(label.startswith('-invalid')
@@ -283,6 +333,23 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
         stats['complete'] &= all(c['checks']==n*n and c['useful_tests']==n for c in issues)
         # Syntax/runtime errors in a rejected candidate can be valid feedback.
         stats['complete'] &= not any(e['result'].get('status')=='protocol_error' for e in pool.events)
+        if v22:
+            gen = [e for e in pool.events if e['role']=='generate']
+            retry_ids = {x['id']+'-gen'+k for x in issues for k,v in x['parse_log'].items()
+                         if v['format_retry']}
+            extra = [e for e in gen if e['id'] in retry_ids]
+            invalid_ids = {x['id']+'-gen'+k for x in issues for k,v in x['parse_log'].items()
+                           if not v['accepted']}
+            stats.update(functional_turns=sum(e['role']=='feedback' for e in pool.events),
+                         generation_tokens=sum(e['result']['output_tokens'] for e in gen),
+                         invalid_tokens=sum(e['result']['output_tokens'] for e in gen if e['id'] in invalid_ids),
+                         format_retries=len(extra),
+                         retry_slot_s=sum(e['end']-e['start'] for e in extra),
+                         retry_tokens=sum(e['result']['output_tokens'] for e in extra),
+                         local_passed=sum(x['local_passed'] for x in issues),
+                         newly_rejected=sum(x['newly_rejected'] for x in issues),
+                         regression_passed=sum(x['regression']=='pass' for x in issues))
+            stats['complete'] &= stats['regression_passed']==len(issues)
     if reference is not None:
         def outcomes(records):
             return {(k,label):(rec['status'],rec.get('failed_probes'))
@@ -294,4 +361,9 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
         if v2:
             stats['changed_final'] = sum(frozen[k]['final']!=reference[k]['final'] for k in frozen)
             stats['complete'] &= not stats['changed_final']
+            if v22:
+                stats['changed_suites'] = sum(rec.get('suite')!=reference[k].get(label,{}).get('suite')
+                    for k,values in frozen.items() for label,rec in values.items()
+                    if isinstance(rec,dict) and 'status' in rec)
+                stats['complete'] &= not stats['changed_suites']
     row['metrics'] = stats

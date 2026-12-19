@@ -21,10 +21,13 @@ def dependencies(events):
         chains = defaultdict(list)
         matrix = {}
         final = None
+        regression = None
         for j in sorted(group,key=lambda x:x['start']):
             key = j['id']
             if j['role']=='select':
                 final = key
+            elif j['role']=='regression':
+                regression = key
             elif j['role']=='verify':
                 i,k = map(int,re.search(r'-v(\d+)-(\d+)$',key).groups())
                 matrix[i,k] = key
@@ -37,7 +40,9 @@ def dependencies(events):
         for (i,k),key in matrix.items():
             edges[key] = sorted({chains[i][-1],chains[k][-1]})
         edges[final] = list(matrix.values())
-        sinks.append(final)
+        if regression:
+            edges[regression] = [final]
+        sinks.append(regression or final)
     return edges,sinks
 
 
@@ -110,7 +115,7 @@ def main():
         for row in rows:
             if row['spec']['block'].split('-')[1]!='0':
                 continue
-            if row['metrics'].get('quality')=='v2' and not row['metrics']['complete']:
+            if row['metrics'].get('quality') in ('v2','v2.2') and not row['metrics']['complete']:
                 p.error('Refusing to export an incomplete v2 trajectory')
             path = folder/'private'/row['attempt']
             obj = json.loads((path/'artifacts.json').read_text())

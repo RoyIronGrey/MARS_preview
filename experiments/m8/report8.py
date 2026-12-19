@@ -68,7 +68,17 @@ def summarize(folder,plan,ref=None):
             results.append(dict(block=block,policy=r['spec']['label'],monitor_ok=r['monitor_ok'],
                                 **r['metrics']))
         if any(not r['metrics'].get('complete',True) for r in group):
-            no_patch = any(r['metrics'].get('quality')=='v2' and not r['metrics']['valid'] for r in group)
+            if group[0]['metrics'].get('quality')=='v2.2':
+                reasons = []
+                for r in group:
+                    m = r['metrics']
+                    if not m['complete']:
+                        flags = [k for k in ('timeouts','test_errors','changed_tests','changed_final',
+                                             'changed_suites') if m.get(k)]
+                        reasons.append('/'.join([r['spec']['label'],r['issues'][0]['decision'],*flags]))
+                excluded.append((block,', '.join(reasons)))
+                continue
+            no_patch = any(r['metrics'].get('quality') in ('v2','v2.2') and not r['metrics']['valid'] for r in group)
             excluded.append((block,'no valid patch; inspect parsing.csv' if no_patch else
                              'invalid candidate, timeout or no verified vote'))
             continue
@@ -87,10 +97,20 @@ def summarize(folder,plan,ref=None):
     info = dict(planned=len(plan),accepted=len(latest),attempts=len(rows),
                 failed=sum(r['status']=='failed' for r in rows),excluded=excluded,
                 passed=len(latest)==len(plan) and not excluded)
-    if any(r['metrics'].get('quality')=='v2' for r in latest.values()):
+    versions = {r['metrics'].get('quality') for r in latest.values()}
+    if versions & {'v2','v2.2'}:
         quality = []
         parsing = []
+        probes = []
         for r in latest.values():
+            if r['metrics'].get('quality')=='v2.2':
+                for event in r['events']:
+                    if event['kind']=='cpu':
+                        res = event['result']
+                        probes.append(dict(attempt=r['attempt'],policy=r['spec']['label'],
+                            event=event['id'],role=event['role'],status=res['status'],
+                            probes='|'.join(res['probes']),failed='|'.join(res['failed_probes']),
+                            duration_s=event['end']-event['start'],wait_s=event['wait']))
             for issue in r['issues']:
                 for key,entry in sorted(issue.get('parse_log',{}).items()):
                     candidate,turn = key.split('-')
@@ -101,9 +121,16 @@ def summarize(folder,plan,ref=None):
                                     **{k:issue[k] for k in ('id','valid','unique_patches','useful_tests',
                                         'checks','distinguishing_tests','qualified_candidates','votes',
                                         'chosen','decision','fallback')}))
+                if r['metrics'].get('quality')=='v2.2':
+                    quality[-1].update({k:issue[k] for k in ('selected','regression','local_passed',
+                        'newly_rejected','newly_rejected_ids','cross_rejections')})
         table(folder/'quality.csv',quality)
         table(folder/'parsing.csv',parsing)
-        info.update(quality='v2',complete=sum(x['complete'] for x in quality),
+        if 'v2.2' in versions:
+            table(folder/'probes.csv',probes)
+            info.update(regression_passed=sum(x['regression']=='pass' for x in quality),
+                        newly_rejected=sum(x['newly_rejected'] for x in quality))
+        info.update(quality='v2.2' if 'v2.2' in versions else 'v2',complete=sum(x['complete'] for x in quality),
                     no_valid_patch=sum(x['decision']=='no_valid_patch' for x in quality),
                     zero_votes=sum(x['decision']=='zero_votes' for x in quality))
     if folder.name=='train' and info['passed']:
