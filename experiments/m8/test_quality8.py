@@ -33,11 +33,33 @@ DELETE = "self.headers.pop('Content-Length', None)"
 GOOD = q.reference_edit(CASE)['new'][len(q.SIGNATURE):]
 
 
+class CachedHeaders(dict):
+    """Emulate Requests 22623bd8 after the first case-insensitive lookup.
+
+    Inherited dict.pop removes the entry but bypasses index invalidation.
+    """
+    def __init__(self, headers):
+        super().__init__(headers)
+        self.index = {key.lower(): key for key in self}
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self.index[key.lower()] = key
+
+    def __contains__(self, key):
+        return key.lower() in self.index
+
+    def get(self, key, default=None):
+        if key not in self:
+            return default
+        return self[self.index[key.lower()]]
+
+
 class Request:
     """Small test double for the fixed harness, including legacy None semantics."""
     def __init__(self, method, url, headers=None, **kwargs):
         self.method = method
-        self.headers = headers or {}
+        self.headers = CachedHeaders(headers or {})
         self.data = kwargs.get('data', {})
         if self.data is None:
             raise AssertionError('Explicit None takes the stream path')
@@ -75,6 +97,17 @@ async def sandbox(case, mask, pair, timeout):
 
 
 class Protocol(unittest.IsolatedAsyncioTestCase):
+    async def test_stale_header_index_after_pop(self):
+        headers = CachedHeaders({'Content-Length':'100'})
+        headers.pop('Content-Length', None)
+        with self.assertRaises(KeyError):
+            headers.get('Content-Length')
+        probes = {'get_explicit': q.GUARDS['get_explicit']}
+        pair = dict(old=q.method(CASE), new=q.SIGNATURE+'        '+DELETE, test=q.harness(probes))
+        result = q.checked(await sandbox(CASE,[4],pair,45),probes)
+        self.assertEqual(result['status'],'fail')
+        self.assertEqual(result['failed_probes'],['file_body','get_explicit'])
+
     def test_restrict(self):
         for body in ['import os', 'return self.__dict__', 'exec("pass")', 'def bad(): pass',
                      'pass\n\ndef bad(): pass', 'pass\nraise Exception()']:

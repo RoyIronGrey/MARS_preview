@@ -47,6 +47,12 @@ from pathlib import Path
 if Path(requests.models.__file__).resolve() != Path('requests/models.py').resolve():
     raise RuntimeError('Wrong Requests checkout')
 
+def matches_length(headers, expected):
+    # Requests 22623bd8 caches lower-case keys. Inherited dict.pop can leave
+    # that index stale, so both "in" and get() can disagree with actual items.
+    values = [v for k, v in headers.items() if k.lower() == 'content-length']
+    return values == ([] if expected is None else [expected])
+
 out = {}
 for name, (verb, data, header, expected) in probes.items():
     headers = {} if header is None else {'Content-Length': header}
@@ -58,15 +64,12 @@ for name, (verb, data, header, expected) in probes.items():
     req = requests.Request(verb, url, headers=headers, params=params, **kwargs).prepare()
     if req.method != verb:
         raise RuntimeError('Unexpected request method')
-    if expected is None:
-        out[name] = 'Content-Length' not in req.headers
-    else:
-        out[name] = req.headers.get('Content-Length') == expected
+    out[name] = matches_length(req.headers, expected)
 # Exercise this method directly for seekable bodies. prepare_body can bypass it.
 stream = io.BytesIO(b'abcdef')
 req = requests.Request('POST', 'http://example.invalid/').prepare()
 req.prepare_content_length(stream)
-out['file_body'] = req.headers.get('Content-Length') == '6' and stream.tell() == 0
+out['file_body'] = matches_length(req.headers, '6') and stream.tell() == 0
 print('M8R2_RESULT=' + json.dumps(out, sort_keys=True))
 '''
 
