@@ -8,6 +8,7 @@ from runtime8 import Pool, digest, text_request
 from sandbox8 import sandbox
 import quality8
 import quality22
+import quality23
 
 
 def parse(text,case):
@@ -94,7 +95,8 @@ def generation(case,i,last):
 async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandbox,generate=text_request):
     spec = row['spec']
     n = args.candidates
-    v22 = args.quality == quality22.VERSION
+    v23 = args.quality == quality23.VERSION
+    v22 = args.quality == quality22.VERSION or v23
     v2 = args.quality == 'v2' or v22
     protocol = quality22 if v22 else quality8
     states = [dict(remaining=n*n,frozen=0) for _ in cases]
@@ -109,6 +111,7 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
         state = states[root]
         pairs, times, matrix = {},{},{}
         base_ok, feedback_ok, parse_log = {}, {}, {}
+        histories = [[] for _ in range(n)]
         ready = [asyncio.Event() for _ in range(n)]
         shared = asyncio.Event()
 
@@ -133,11 +136,14 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
                 probes = (quality22.probes_for(role,slot,edit['test']) if v22 else
                           quality8.probes_for(n,role,slot,edit['test']))
                 with_file = not v22 or role=='regression'
-                edit = dict(edit,test=quality8.harness(probes,with_file=with_file))
+                observe = v23 and role=='feedback'
+                edit = dict(edit,test=quality8.harness(probes,with_file=with_file,observe=observe))
             async def work(mask):
                 result = await run_test(case,mask,edit,args.tool_timeout)
                 if v2:
                     result = quality8.checked(result,probes,with_file=with_file)
+                    if observe:
+                        quality23.observe(result)
                     if v22:
                         result['suite'] = digest(edit['test'])
                         result['probes'] = sorted(probes) + (['file_body'] if with_file else [])
@@ -149,6 +155,7 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
             last = ''
             edit = None
             retries = functional = 0
+            intervened = False
             format_hint = ''
             budget = args.format_retries if v22 else 0
             for turn in range(args.turns+budget):
@@ -161,6 +168,8 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
                     if v22:
                         parse_log[f'{i}-{turn}'].update(functional_turn=functional+1,
                                                         format_retry=bool(format_hint))
+                    if v23:
+                        parse_log[f'{i}-{turn}']['intervention'] = intervened
                 else:
                     parsed = parse(text,case)
                 if parsed is None:
@@ -183,11 +192,18 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
                 result = await check(label,'feedback',edit,i)
                 if v2:
                     feedback_ok[i] = result['status']=='pass'
+                if v23:
+                    intervene = quality23.progress(histories[i],edit,result,spec['arm'],i,turn,
+                                                   record[f'-gen{i}-{turn}']['length'],intervened)
                 status = reference[key][label]['status'] if reference is not None else result['status']
                 if status=='pass' or functional>=args.turns:
                     break
-                last = (quality8.feedback(edit,record[label],local_only=v22) if v2 else
-                        'Previous attempt: '+text[:1000]+'\nTest output: '+record[label]['tail'][-600:])
+                if v23:
+                    intervened = intervene
+                    last = quality23.feedback(spec['arm'],edit,record[label],intervene,histories[i])
+                else:
+                    last = (quality8.feedback(edit,record[label],local_only=v22) if v2 else
+                            'Previous attempt: '+text[:1000]+'\nTest output: '+record[label]['tail'][-600:])
             if edit:
                 base = await check(f'-base{i}','base',dict(edit,old='',new=''),i)
                 if v22:
@@ -272,6 +288,8 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
             votes=votes,chosen=chosen,fallback=fallback,verified_vote=chosen is not None and votes[chosen]>0,
             matrix=[[matrix[i,j] for j in range(n)] for i in range(n)]))
         record['final'] = pairs.get(chosen)
+        if v23:
+            row['issues'][-1]['progress'] = [s for history in histories for s in history]
         if v2:
             distinguishing = sum(base_ok.get(j,False) and
                                  {matrix[i,j] for i in pairs} >= {'pass','fail'} for j in pairs)
@@ -352,7 +370,7 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
             stats['complete'] &= stats['regression_passed']==len(issues)
     if reference is not None:
         def outcomes(records):
-            return {(k,label):(rec['status'],rec.get('failed_probes'))
+            return {(k,label):(rec['status'],rec.get('failed_probes'),rec.get('observations'))
                     for k in frozen for label,rec in records[k].items()
                     if isinstance(rec,dict) and 'status' in rec}
         actual,expected = outcomes(frozen),outcomes(reference)
@@ -366,4 +384,10 @@ async def execute(row,cfg,engine,args,cases,folder,reference=None,run_test=sandb
                     for k,values in frozen.items() for label,rec in values.items()
                     if isinstance(rec,dict) and 'status' in rec)
                 stats['complete'] &= not stats['changed_suites']
+    if v23:
+        capture = frozen[issues[0]['id']]
+        first = [capture[f'-gen{i}-0'] for i in range(n)]
+        stats['first_prompts'] = digest([r['prompt'] for r in first])
+        stats['first_outputs'] = digest([r['text'] for r in first])
+        quality23.metrics(row,stats)
     row['metrics'] = stats

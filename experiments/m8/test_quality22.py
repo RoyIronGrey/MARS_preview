@@ -25,7 +25,8 @@ async def sandbox(case, mask, pair, timeout):
     """Exercise only the trusted harness with a small Request double."""
     probes = ast.literal_eval(pair['test'].splitlines()[0].split(' = ',1)[1])
     with_file = 'file_body' in pair['test']
-    assert pair['test']==q.harness(probes,with_file=with_file)
+    observe = 'M8R23_OBS=' in pair['test']
+    assert pair['test']==q.harness(probes,with_file=with_file,observe=observe)
     mode = 'base' if not pair['old'] else 'delete' if DELETE in pair['new'] else 'reference'
 
     class Prepared(Request):
@@ -38,7 +39,7 @@ async def sandbox(case, mask, pair, timeout):
     Prepared.mode = mode
     stub = SimpleNamespace(Request=Prepared,models=SimpleNamespace(__file__='requests/models.py'))
     with patch.dict(sys.modules,requests=stub),contextlib.redirect_stdout(io.StringIO()) as buf:
-        exec(q.harness(probes,with_file=with_file),{})
+        exec(q.harness(probes,with_file=with_file,observe=observe),{})
     return dict(status='pass',tail=buf.getvalue()[-1000:])
 
 

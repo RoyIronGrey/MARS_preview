@@ -14,6 +14,7 @@ from runtime8 import HERE,ROOT,gpu,digest,nvml_report,monitor
 import policy
 import quality8
 import quality22
+import quality23
 import repair8
 import report8 as report
 import sandbox8
@@ -33,6 +34,8 @@ def chunks(args):
 
 def plans(args):
     stage = args.stage
+    if args.quality==quality23.VERSION and stage=='r1':
+        return quality23.plan(args)
     labels = {'pilot':['A_now','B_delay','risk'],'train':policy.ACTIONS,'a':policy.BASE,
               'b':[f'{p}-{e}' for p in ('look','risk','fallback') for e in args.errors],
               'r1':['S'],'r2':R_POLICIES,'r3':R_POLICIES}[stage]
@@ -49,6 +52,11 @@ def plans(args):
                     name,_,error = label.partition('-')
                     plan.append(dict(id=f'{block}-{label}',block=block,label=label,policy=name,
                                      error=error or 'zero',seed=seed,trace=trace,indices=indices))
+    if args.quality==quality23.VERSION:
+        for trial in plan:
+            trial['arm'] = args.arm
+            if stage=='r2':
+                trial['seed'] = args.seed
     return plan
 
 
@@ -57,11 +65,14 @@ def arguments(argv=None):
     p.add_argument('--stage',required=True,choices=('pilot','train','a','b','c','r1','r2','r3'))
     p.add_argument('--root',type=Path)
     p.add_argument('--plan-only',action='store_true')
-    p.add_argument('--quality',choices=('v1','v2','v2.2'),default='v1',
+    p.add_argument('--quality',choices=('v1','v2','v2.2','v2.3'),default='v1',
                    help='v2 uses a calibrated, offline Requests-1142 harness for R stages')
     p.add_argument('--check-only',action='store_true',help='v2 R1 Docker controls only, without CUDA')
     p.add_argument('--resume',action='store_true')
     p.add_argument('--model',type=Path,default=Path(gpu.MODEL))
+    p.add_argument('--arm',choices=('ABC','A','B','C','D'),
+                   help='v2.3 R1 defaults to ABC. D uses a separate checkpoint. R2/R3 select one arm.')
+    p.add_argument('--gpu-fraction',type=float,help='v2.3 engine memory fraction (0.30 to 0.50)')
     p.add_argument('--cpu',type=int,choices=(2,4,8),default=4)
     p.add_argument('--slots',type=int,choices=(2,4,8),default=4)
     p.add_argument('--waves',type=int,choices=(4,8,16),default=4)
@@ -84,7 +95,21 @@ def arguments(argv=None):
     p.add_argument('--timeout',type=int,default=3600)
     p.add_argument('--tool-timeout',type=int,default=45)
     a = p.parse_args(argv)
-    v22 = a.quality==quality22.VERSION
+    v23 = a.quality==quality23.VERSION
+    v22 = a.quality==quality22.VERSION or v23
+    if v23:
+        if a.arm is None and a.stage=='r1':
+            a.arm = 'ABC'
+        if a.stage=='r1' and a.arm not in ('ABC','D'):
+            p.error('v2.3 R1 uses --arm ABC or --arm D')
+        if a.stage!='r1' and a.arm not in tuple('ABCD'):
+            p.error('Select one --arm A/B/C/D for v2.3 R2/R3')
+        if a.gpu_fraction is None:
+            a.gpu_fraction = .30
+        if not .30<=a.gpu_fraction<=.50:
+            p.error('--gpu-fraction must be in [0.30,0.50]')
+    elif a.arm is not None or a.gpu_fraction is not None:
+        p.error('--arm and --gpu-fraction require --quality v2.3')
     if a.turns is None:
         a.turns = 3 if v22 else 2
     if a.quality!='v1' and (not a.stage.startswith('r') or a.limit!=1):
@@ -93,15 +118,17 @@ def arguments(argv=None):
         if a.format_retries is None:
             a.format_retries = 2
         if a.candidates!=4 or not 0<=a.format_retries<=5 or a.turns>3:
-            p.error('v2.2 requires 4 candidates, 1-3 turns and 0-5 format retries')
+            p.error('v2.2/v2.3 require 4 candidates, 1-3 turns and 0-5 format retries')
     elif a.format_retries is not None:
-        p.error('--format-retries requires --quality v2.2')
+        p.error('--format-retries requires --quality v2.2 or v2.3')
     if a.check_only and (a.quality=='v1' or a.stage!='r1' or a.plan_only):
-        p.error('--check-only requires --stage r1 --quality v2 or v2.2 without --plan-only')
+        p.error('--check-only requires --stage r1 --quality v2, v2.2 or v2.3 without --plan-only')
     if not a.root:
         a.root = ROOT/'outputs'/('m8r' if a.stage.startswith('r') else 'm8')/a.quality.replace('.','-')
     a.root = a.root.resolve()
     protected = ('v1','v2','v2-1') if v22 else ('v1',) if a.quality=='v2' else ()
+    if v23:
+        protected += ('v2-2',)
     if any(a.root.is_relative_to((ROOT/'outputs/m8r'/d).resolve()) for d in protected):
         p.error('Use a fresh directory outside previous experiment roots')
     if min(a.gap,a.prior_gap,a.reps,a.samples,a.turns,a.limit,a.timeout,a.tool_timeout)<=0 or a.seed<0:
@@ -122,13 +149,16 @@ def locked(path,obj):
         report.save(path,obj)
 
 
-def reference(root,cases,quality='v1'):
+def reference(root,cases,quality='v1',arm=None,seed=None):
     refs = {}
-    for r in report.history(root/'r1'):
+    source = root/('r1-d' if arm=='D' else 'r1')
+    for r in report.history(source):
+        if quality==quality23.VERSION and (r['spec']['arm'],r['spec']['seed'])!=(arm,seed):
+            continue
         if r['status']=='ok':
             if quality!='v1' and (r['metrics'].get('quality')!=quality or not r['metrics']['complete']):
                 raise ValueError(f'R2 requires a complete {quality} R1 capture. Inspect r1/summary.json.')
-            path = root/'r1'/'private'/r['attempt']/'artifacts.json'
+            path = source/'private'/r['attempt']/'artifacts.json'
             obj = json.loads(path.read_text(encoding='utf8'))
             if digest(obj)!=r['artifact_hash']:
                 raise ValueError('Changed capture')
@@ -146,9 +176,11 @@ async def prepare_cases(args):
         if args.quality=='v2':
             controls = await quality8.calibrate(case,args.candidates,4,args.tool_timeout,sandbox8.sandbox)
             print('M8-R v2 controls passed (expected failed probes):',controls,flush=True)
-        elif args.quality==quality22.VERSION:
-            controls = await quality22.calibrate(case,4,args.tool_timeout,sandbox8.sandbox)
-            print('M8-R v2.2 controls passed',list(controls['suites']),flush=True)
+        elif args.quality in (quality22.VERSION,quality23.VERSION):
+            observe = quality23.observe if args.quality==quality23.VERSION else None
+            controls = await quality22.calibrate(case,4,args.tool_timeout,sandbox8.sandbox,observer=observe)
+            controls['version'] = args.quality
+            print('M8-R',args.quality,'controls passed',list(controls['suites']),flush=True)
     return cases,controls
 
 
@@ -158,11 +190,17 @@ async def run(args,plan):
     from run_m2 import inputs,measure,w
     root,stage = args.root,args.stage
     folder = root/stage
+    v23 = args.quality==quality23.VERSION
+    if v23:
+        folder = (root/('r1-d' if args.arm=='D' else 'r1') if stage=='r1'
+                  else root/f'{stage}-{args.arm}-{args.seed}')
     root.mkdir(parents=True,exist_ok=True)
     lock = (root/'.lock').open('a')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     if folder.exists() and not args.resume:
         raise ValueError('Use --resume or choose a new --root')
+    if v23 and args.arm=='D':
+        quality23.check_alt(root,args.model,plan,stage)
     session = nvml_report()
     cfg_topology = measure.check_topology([list(range(4+args.cpu))])
     cfg,sources = inputs(SimpleNamespace(partner='syntax',branch='tool'))
@@ -171,20 +209,29 @@ async def run(args,plan):
     if stage.startswith('r'):
         cases,controls = await prepare_cases(args)
         if stage=='r2':
-            refs = reference(root,cases,args.quality)
+            refs = reference(root,cases,args.quality,args.arm,args.seed)
     else:
         w.prepare(root/'inputs',[cfg['compiler']],256)
     options = gpu.options(args.model.resolve())
     options['max_num_seqs'] = args.slots
     preflight = gpu.preflight(args.model)
+    if v23:
+        options['gpu_memory_utilization'] = args.gpu_fraction
+        device = preflight['gpu']
+        if device['free_gib_before_load'] < device['total_gib']*args.gpu_fraction:
+            raise ValueError('Insufficient free GPU memory for --gpu-fraction')
     identity = dict(config=cfg,engine=options,model=preflight['model'],session=session['session']['uuid'],
                     kernel=session['session']['kernel'],torch=session['runtime']['torch'],
                     scripts={p.name:w.digest(p.read_bytes()) for p in HERE.glob('*.py')},
                     cases=[(c['id'],c['image_id'],digest(c)) for c in cases],
                     candidates=args.candidates,turns=args.turns,tool_timeout=args.tool_timeout)
-    if args.quality==quality22.VERSION:
+    if args.quality==quality22.VERSION or v23:
         identity.update(quality=args.quality,format_retries=args.format_retries)
-    locked(root/'profile.json',identity)
+    if v23 and args.arm=='D':
+        quality23.check_design(root,identity)
+        locked(root/'profile-d.json',identity)
+    else:
+        locked(root/'profile.json',identity)
     if args.quality!='v1':
         locked(root/'controls.json',controls)
     cfg.update(sources=sources,src=str(root/'inputs'),tmp=str(root))
@@ -240,12 +287,16 @@ async def run(args,plan):
     finally:
         try:
             info = report.summarize(folder,plan,ref)
+            if v23 and stage=='r1':
+                quality23.compare(root)
             report.pack(root)
         finally:
             if engine:
                 engine.close()
             lock.close()
-    if not info['passed']:
+    if info.get('collection_complete'):
+        print('Collection complete. Only entries listed in ready_for_r2 passed the repair gate.')
+    elif not info['passed']:
         raise SystemExit('Batch recorded with exclusions. Inspect summary.json before drawing conclusions.')
 
 
@@ -264,8 +315,8 @@ def main():
             report.pack(a.root)
         return
     plan = plans(a)
-    if a.quality==quality22.VERSION:
-        print(f'v2.2: {a.candidates} candidates, up to {a.turns} functional turns + '
+    if a.quality in (quality22.VERSION,quality23.VERSION):
+        print(f'{a.quality}: {a.candidates} candidates, up to {a.turns} functional turns + '
               f'{a.format_retries} format retries per candidate. Final regression required.')
     print(len(plan),'trials',Counter(r['label'] for r in plan),flush=True)
     if a.plan_only:

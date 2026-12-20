@@ -37,9 +37,12 @@ def triggers(n):
             for i in range(n) for variant in VARIANTS}
 
 
-def harness(probes, *, with_file=True):
+def harness(probes, *, with_file=True, observe=False):
     """Only fixed data from this module are interpolated into the sandbox program."""
-    program = f"probes = {probes!r}\n" + r'''
+    program = f"probes = {probes!r}\n"
+    if observe:
+        program += "observed = {}\n"
+    program += r'''
 import io
 import json
 import requests
@@ -66,6 +69,14 @@ for name, (verb, data, header, expected) in probes.items():
     if req.method != verb:
         raise RuntimeError('Unexpected request method')
     out[name] = matches_length(req.headers, expected)
+'''
+    if observe:
+        program += r'''
+    # Local feedback only. Never send arbitrary generated strings back as evidence.
+    values = [v for k,v in req.headers.items() if k.lower() == 'content-length']
+    observed[name] = [v if type(v) is str and len(v)<=12 and v.isascii() and v.isdigit()
+                      else 'invalid' for v in values[:2]]
+print('M8R23_OBS=' + json.dumps(observed,sort_keys=True))
 '''
     if with_file:
         program += r'''

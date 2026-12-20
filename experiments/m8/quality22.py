@@ -49,7 +49,7 @@ def matches(result, expected):
             and result['failed_probes']==expected)
 
 
-async def calibrate(case, core, timeout, sandbox):
+async def calibrate(case, core, timeout, sandbox, *, observer=None):
     ref = q.reference_edit(case)
     delete = dict(old=ref['old'],new=q.SIGNATURE+"        self.headers.pop('Content-Length', None)")
     cross = {k:v for i in range(4) for var in q.VARIANTS for k,v in column(i,var).items()}
@@ -58,7 +58,8 @@ async def calibrate(case, core, timeout, sandbox):
     report = dict(version=VERSION,case=case['id'],image=case['image_id'],suites={})
     for stage,probes in [('feedback',LOCAL),('cross',cross),('regression',FINAL)]:
         with_file = stage=='regression'
-        program = q.harness(probes,with_file=with_file)
+        observe = observer is not None and stage=='feedback'
+        program = q.harness(probes,with_file=with_file,observe=observe)
         failures = [k for k,(_,_,_,expected) in probes.items() if expected is not None]
         if with_file:
             failures.append('file_body')
@@ -67,6 +68,8 @@ async def calibrate(case, core, timeout, sandbox):
                                    ('reference',ref,[]),('delete_all',delete,sorted(failures))]:
             result = q.checked(await sandbox(case,[core],dict(edit,test=program),timeout),
                                probes,with_file=with_file)
+            if observe:
+                observer(result)
             if not matches(result,expected):
                 raise ValueError(f'{stage}/{name}: expected {expected}, got {result["status"]} '
                                  f'{result["failed_probes"]} {result.get("tail","")[-500:]}')

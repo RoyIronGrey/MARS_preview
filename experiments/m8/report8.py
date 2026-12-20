@@ -54,6 +54,8 @@ def paired(pairs):
 def summarize(folder,plan,ref=None):
     rows = history(folder)
     latest = {r['spec']['id']:r for r in rows if r['status']=='ok'}
+    experiment = any('arm' in s for s in plan)
+    contrast = experiment and folder.name in ('r1','r1-d')
     grouped = defaultdict(list)
     for item in plan:
         grouped[item['block']].append(item)
@@ -62,13 +64,19 @@ def summarize(folder,plan,ref=None):
     for block,items in grouped.items():
         if not all(i['id'] in latest for i in items):
             excluded.append((block,'incomplete'))
-            continue
-        group = [latest[i['id']] for i in items]
+            if not contrast:
+                continue
+        group = [latest[i['id']] for i in items if i['id'] in latest]
         for r in group:
             results.append(dict(block=block,policy=r['spec']['label'],monitor_ok=r['monitor_ok'],
                                 **r['metrics']))
+            if experiment:
+                results[-1].update(attempt=r['attempt'],policy=r['spec']['policy'])
+        if contrast:
+            # R1 varies feedback by design. An unsuccessful repair is a measured outcome.
+            continue
         if any(not r['metrics'].get('complete',True) for r in group):
-            if group[0]['metrics'].get('quality')=='v2.2':
+            if group[0]['metrics'].get('quality') in ('v2.2','v2.3'):
                 reasons = []
                 for r in group:
                     m = r['metrics']
@@ -98,41 +106,53 @@ def summarize(folder,plan,ref=None):
                 failed=sum(r['status']=='failed' for r in rows),excluded=excluded,
                 passed=len(latest)==len(plan) and not excluded)
     versions = {r['metrics'].get('quality') for r in latest.values()}
-    if versions & {'v2','v2.2'}:
+    if versions & {'v2','v2.2','v2.3'}:
         quality = []
         parsing = []
         probes = []
+        steps = []
         for r in latest.values():
-            if r['metrics'].get('quality')=='v2.2':
+            tag = {k:r['spec'][k] for k in ('arm','seed') if k in r['spec']}
+            if r['metrics'].get('quality') in ('v2.2','v2.3'):
                 for event in r['events']:
                     if event['kind']=='cpu':
                         res = event['result']
-                        probes.append(dict(attempt=r['attempt'],policy=r['spec']['label'],
+                        probes.append(dict(attempt=r['attempt'],policy=r['spec']['policy'],
                             event=event['id'],role=event['role'],status=res['status'],
                             probes='|'.join(res['probes']),failed='|'.join(res['failed_probes']),
-                            duration_s=event['end']-event['start'],wait_s=event['wait']))
+                            duration_s=event['end']-event['start'],wait_s=event['wait'],**tag))
             for issue in r['issues']:
+                for step in issue.get('progress',[]):
+                    steps.append(dict(attempt=r['attempt'],policy=r['spec']['policy'],**tag,
+                        **dict(step,observations=json.dumps(step['observations'],sort_keys=True))))
                 for key,entry in sorted(issue.get('parse_log',{}).items()):
                     candidate,turn = key.split('-')
-                    parsing.append(dict(attempt=r['attempt'],policy=r['spec']['label'],id=issue['id'],
-                                        candidate=candidate,turn=turn,**entry))
-                quality.append(dict(attempt=r['attempt'],policy=r['spec']['label'],
+                    parsing.append(dict(attempt=r['attempt'],policy=r['spec']['policy'],id=issue['id'],
+                                        candidate=candidate,turn=turn,**tag,**entry))
+                quality.append(dict(attempt=r['attempt'],policy=r['spec']['policy'],
                                     complete=r['metrics']['complete'],
                                     **{k:issue[k] for k in ('id','valid','unique_patches','useful_tests',
                                         'checks','distinguishing_tests','qualified_candidates','votes',
                                         'chosen','decision','fallback')}))
-                if r['metrics'].get('quality')=='v2.2':
+                quality[-1].update(tag)
+                if r['metrics'].get('quality') in ('v2.2','v2.3'):
                     quality[-1].update({k:issue[k] for k in ('selected','regression','local_passed',
                         'newly_rejected','newly_rejected_ids','cross_rejections')})
         table(folder/'quality.csv',quality)
         table(folder/'parsing.csv',parsing)
-        if 'v2.2' in versions:
+        if experiment:
+            table(folder/'progress.csv',steps)
+        if versions & {'v2.2','v2.3'}:
             table(folder/'probes.csv',probes)
             info.update(regression_passed=sum(x['regression']=='pass' for x in quality),
                         newly_rejected=sum(x['newly_rejected'] for x in quality))
-        info.update(quality='v2.2' if 'v2.2' in versions else 'v2',complete=sum(x['complete'] for x in quality),
+        info.update(quality=max(versions),complete=sum(x['complete'] for x in quality),
                     no_valid_patch=sum(x['decision']=='no_valid_patch' for x in quality),
                     zero_votes=sum(x['decision']=='zero_votes' for x in quality))
+    if contrast:
+        info.update(collection_complete=info['passed'],
+                    ready_for_r2=[dict(arm=x['arm'],seed=x['seed']) for x in results if x['complete']])
+        info['passed'] = info['collection_complete'] and len(info['ready_for_r2'])==len(plan)
     if folder.name=='train' and info['passed']:
         info['fixed'] = min(ACTIONS,key=lambda k:mean(r['mean_s'] for r in results if r['policy']==k))
     table(folder/'results.csv',results)

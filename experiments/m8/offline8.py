@@ -97,11 +97,21 @@ def main():
     p.add_argument('--root',type=Path,default=ROOT/'outputs/m8r/v1')
     p.add_argument('--stage',choices=('r1','r2','r3'),default='r2')
     p.add_argument('--policy',default='E')
+    p.add_argument('--arm',choices=list('ABCD'))
+    p.add_argument('--seed',type=int,default=801)
     p.add_argument('--seconds',type=float,default=30)
     a = p.parse_args()
     folder = a.root/a.stage
+    if a.arm:
+        folder = (a.root/('r1-d' if a.arm=='D' else 'r1') if a.stage=='r1'
+                  else a.root/f'{a.stage}-{a.arm}-{a.seed}')
     plan = json.loads((folder/'plan.json').read_text())['settings']
     rows = [r for r in report8.history(folder) if r['status']=='ok' and r['spec']['policy']==a.policy]
+    if plan.get('quality')=='v2.3':
+        if not a.arm:
+            p.error('Specify --arm and --seed for v2.3')
+        rows = [r for r in rows if r['spec']['arm']==a.arm and
+                (a.stage!='r1' or r['spec']['seed']==a.seed)]
     if not rows:
         p.error('No matching successful trials. Use --policy S for r1.')
     if a.action=='oracle':
@@ -113,9 +123,9 @@ def main():
     else:
         predictions = []
         for row in rows:
-            if row['spec']['block'].split('-')[1]!='0':
+            if not (a.stage=='r1' and a.arm) and row['spec']['block'].split('-')[1]!='0':
                 continue
-            if row['metrics'].get('quality') in ('v2','v2.2') and not row['metrics']['complete']:
+            if row['metrics'].get('quality') in ('v2','v2.2','v2.3') and not row['metrics']['complete']:
                 p.error('Refusing to export an incomplete v2 trajectory')
             path = folder/'private'/row['attempt']
             obj = json.loads((path/'artifacts.json').read_text())
@@ -124,7 +134,8 @@ def main():
                                         model_patch=patch_text(case['localization'],case['final'])))
         if len(set(x['instance_id'] for x in predictions))!=plan['limit']:
             p.error('Incomplete issue coverage')
-        target = folder/'private'/f'predictions-{a.policy}.jsonl'
+        suffix = f'-{a.arm}-{a.seed}' if a.arm else ''
+        target = folder/'private'/f'predictions-{a.policy}{suffix}.jsonl'
         target.write_text(''.join(json.dumps(x)+'\n' for x in predictions))
         print(target)
 
