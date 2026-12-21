@@ -112,13 +112,17 @@ def run_d(model, env):
     cmd = [sys.executable, '-u', RUNNER, '--stage', 'r1', '--quality', 'v2.3',
            '--arm', 'D', '--model', str(model), '--seed', '801', '--reps', '3',
            '--gpu-fraction', str(BUDGET), '--resume']
+    return run_command(cmd, env, r'\[\d+/\d+\] r1 ')
+
+
+def run_command(cmd, env, started_pattern):
     log('Launching ' + ' '.join(cmd))
     with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, errors='replace') as proc:
         started = memory_error = False
         for line in proc.stdout:
             print(line, end='', flush=True)
-            if re.search(r'\[\d+/\d+\] r1 ', line):
+            if re.search(started_pattern, line):
                 started = True
             if any(s in line for s in ('GiB startup budget.',
                                       'Insufficient free GPU memory for --gpu-fraction',
@@ -130,7 +134,7 @@ def run_d(model, env):
     return code, memory_error and not started
 
 
-def wait(args, uuid, env):
+def wait(args, uuid, env, launch=None):
     deadline = time.monotonic()+args.timeout if args.timeout else float('inf')
     hits = retries = 0
     ready = False
@@ -165,9 +169,9 @@ def wait(args, uuid, env):
             if free < threshold:
                 log(f'Free memory fell to {free:.2f} GiB before launch. Waiting again.')
             else:
-                code, transient = run_d(args.model, env)
+                code, transient = (launch or run_d)(args.model, env)
                 if not code or not transient or retries >= args.retries:
-                    log(f'D runner exited with code {code}. See r1-d/summary.json for quality.')
+                    log(f'Runner exited with code {code}. See the experiment summary for quality.')
                     return code
                 retries += 1
                 log(f'GPU memory changed during startup. Retry {retries}/{args.retries} after cooldown.')
